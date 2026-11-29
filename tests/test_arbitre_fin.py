@@ -45,5 +45,37 @@ class ArbitreFin(unittest.TestCase):
         self.assertEqual(audio_lock.SCRIPT_SOURCES["compagnon_watch"], "logiciels")
 
 
+class Superpose(unittest.TestCase):
+    def setUp(self):
+        self.dossier = tempfile.mkdtemp()
+        self.anciens = (audio_lock.REGISTRY, audio_lock.REGISTRY_LOCK)
+        audio_lock.REGISTRY = os.path.join(self.dossier, "arbitre.json")
+        audio_lock.REGISTRY_LOCK = os.path.join(self.dossier, "arbitre.lock")
+
+    def tearDown(self):
+        audio_lock.REGISTRY, audio_lock.REGISTRY_LOCK = self.anciens
+
+    def test_bip_sans_attendre_et_attenue(self):
+        parole = audio_lock.acquire("logiciels", timeout=5)      # une parole joue
+        debut = time.time()
+        bip = audio_lock.superposer("logiciels")
+        self.assertLess(time.time() - debut, 0.5, "le bip ne fait pas la queue")
+        self.assertLess(audio_lock.current_gain(bip), 1.0, "atténué sous la parole")
+        audio_lock.release(parole)
+        bip._gain_at = 0
+        self.assertEqual(audio_lock.current_gain(bip), 1.0, "plein volume quand il est seul")
+        audio_lock.release(bip)
+
+    def test_bip_ne_retient_personne(self):
+        bip = audio_lock.superposer("logiciels")
+        debut = time.time()
+        parole = audio_lock.acquire("logiciels", timeout=5)
+        self.assertLess(time.time() - debut, 0.5)
+        parole._gain_at = 0
+        self.assertEqual(audio_lock.current_gain(parole), 1.0, "la parole n'est pas atténuée par un bip")
+        audio_lock.release(parole)
+        audio_lock.release(bip)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

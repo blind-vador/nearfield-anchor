@@ -146,7 +146,7 @@ def _annoncer(texte, son="journal_entree"):
         print(f"[extensions] {texte}", flush=True)
     try:
         import sons
-        sons.jouer(son)
+        sons.jouer(son, superpose=True)   # un bip ne fait pas la queue derriere une parole en attente
     except Exception as exc:
         print(f"[extensions] son {son} : {exc!r}", flush=True)
 

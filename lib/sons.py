@@ -123,8 +123,9 @@ SONS = {
 }
 
 
-def jouer(evenement):
-    """Joue le son de cet evenement sans bloquer (fil a part, verrou audio) ; rien s'il manque."""
+def jouer(evenement, superpose=False):
+    """Joue le son de cet evenement sans bloquer (fil a part, verrou audio) ; rien s'il manque.
+    superpose : sans attendre son tour, attenue sous ce qui joue deja (audio_lock.superposer)."""
     import threading
 
     def lire():
@@ -134,7 +135,7 @@ def jouer(evenement):
             c = chemin(evenement)
             if not c:
                 return
-            verrou = audio_lock.acquire()
+            verrou = audio_lock.superposer() if superpose else audio_lock.acquire()
             try:
                 play_sound_effect(c, timeout_sec=20, label=evenement)
             finally:

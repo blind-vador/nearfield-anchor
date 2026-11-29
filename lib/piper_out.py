@@ -302,15 +302,16 @@ class Attente:
             return
         import sons
         chemin = sons.chemin("voix_en_calcul")
-        if not chemin:
-            return
+        # Son absent (installation sans les sons) : un tic doux genere, pour ne jamais attendre en silence.
+        entree = ["-stream_loop", "-1", "-i", chemin] if chemin else \
+            ["-f", "lavfi", "-i", "aevalsrc='0.25*sin(2*PI*880*t)*exp(-30*mod(t,0.8))':s=22050"]
         with self._garde:
             if self._fini.is_set():
                 return
             try:
                 self._proc = subprocess.Popen(
-                    ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-stream_loop", "-1", "-i", chemin,
-                     "-af", "volume=0.7", "-f", "alsa", "default"],
+                    ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin"] + entree +
+                    ["-af", "volume=0.7", "-f", "alsa", "default"],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             except OSError:
                 self._proc = None

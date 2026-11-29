@@ -254,6 +254,25 @@ def prendre_sans_attendre(source, duree_max=None):
     return ticket
 
 
+def superposer(source=None):
+    """Son court (bip d'un logiciel, avis) qui ne fait pas la queue (2026-11-27, demande de l'utilisateur : les
+    bips des validations restaient bloques derriere une parole en attente) : il part tout de suite, attenue si
+    une autre source joue deja ; il ne retient personne. Rend un Ticket a repasser a release()."""
+    source = source if source in SOURCES else default_source()
+    ticket = Ticket(source)
+    conf = settings()
+    if source != "console" and calibrage_actif():
+        ticket.dropped = ticket.silent = True
+        _local.ticket = ticket
+        return ticket
+    entry = {"id": ticket.id, "pid": os.getpid(), "source": source, "rang": conf["ordre"].index(source),
+             "mode": "superpose", "etat": "joue", "t": time.time(), "fin": time.time() + 60}
+    with _Registry() as reg:
+        reg.entries.append(entry)
+    _local.ticket = ticket
+    return ticket
+
+
 class Ticket:
     def __init__(self, source):
         self.id = uuid.uuid4().hex
@@ -267,7 +286,8 @@ class Ticket:
 
 def _decide(me, entries):
     """ "joue", "abandonne" ou "attend" pour l'entree me."""
-    playing = [e for e in entries if e["etat"] == "joue" and e["id"] != me["id"]]
+    # Un son superpose (superposer) ne retient personne : il passe dessous ou par-dessus, attenue.
+    playing = [e for e in entries if e["etat"] == "joue" and e["id"] != me["id"] and e.get("mode") != "superpose"]
     if me["mode"] == "attenue":
         # Chevauchement attenue : seule la meme source passe avant (file).
         blockers = [p for p in playing if p["rang"] == me["rang"]]
@@ -405,8 +425,12 @@ def current_gain(ticket=None):
             return t.gain
         entries = _read()
         me = next((e for e in entries if e.get("id") == t.id), None)
-        above = me is not None and any(e.get("etat") == "joue" and e.get("rang", 99) < me["rang"]
-                                       for e in entries)
+        if me is not None and me.get("mode") == "superpose":   # attenue des qu'un autre son joue
+            above = any(e.get("etat") == "joue" and e.get("id") != me["id"] and e.get("mode") != "superpose"
+                        for e in entries)
+        else:
+            above = me is not None and any(e.get("etat") == "joue" and e.get("rang", 99) < me["rang"]
+                                           and e.get("mode") != "superpose" for e in entries)
         t.gain = max(0.0, min(1.0, float(settings()["volume_attenue"]))) if above else 1.0
     return t.gain
 

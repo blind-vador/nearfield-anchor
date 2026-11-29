@@ -394,10 +394,18 @@ def parler(text, voix=None, debit=None, hauteur=None, source="logiciels", garder
         # Voix neurale de Gemini : synthèse avant de prendre son tour (2 à 5 s chez Google), ou
         # l'échantillon gardé ; pas de son (quota, réseau) : la voix réglée pour la source dit la phrase.
         import gemini_tts
-        if garder:
-            son, temporaire = _gemini_garde(text, choix)
-        else:
-            son = gemini_tts.fichier(text, choix["voix"], choix.get("debit"))
+        # Synthese en ligne : la boucle "voix en calcul" (piper_out.Attente) dit que la parole se prepare
+        # (2026-11-27 : les logiciels installes attendaient en silence) ; elle ne part qu'apres une seconde,
+        # donc jamais pour un echantillon deja garde.
+        attente = piper_out.Attente()
+        try:
+            if garder:
+                son, temporaire = _gemini_garde(text, choix)
+            else:
+                son = gemini_tts.fichier(text, choix["voix"], choix.get("debit"))
+        finally:
+            if attente is not None:
+                attente.stop()
         if not son:
             print(f"[voix] {choix['voix']} muette : voix de la source")
             choix = voix_sources.choisir(source)
