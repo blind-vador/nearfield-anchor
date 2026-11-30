@@ -66,6 +66,13 @@ Requetes (LISTE FERMEE ; chacune porte un "id", la reponse le rappelle en
                                            l'ordonnateur attend les "pret" dans une borne de temps
   voix_catalogue   {}                      voix que l'ordonnateur peut prendre maintenant, sur sa
                                            propre sortie son : [{id, nom, fournisseur}]
+  son_boucle       {cle, action, ...}        un logiciel se fait entendre tant qu'il travaille : "morceau"
+                                           {n 0-15, wav base64 : PCM 16 bits mono, 10 s au plus} garde un
+                                           morceau ; "jouer" {volume 0.05-1, pause_min_ms, pause_max_ms}
+                                           les joue au hasard, avec des pauses, sur la sortie son,
+                                           superposes et attenues sous ce qui joue (source
+                                           « logiciels ») ; a redemander avant 90 s, sinon la boucle
+                                           s'arrete seule ; "arreter". Rien d'autre n'est joue.
   parler           {texte, voix, debit, hauteur}  dit le texte sur le haut-parleur de
                                            l'ordonnateur, dans la voix demandee (id du catalogue ;
                                            absente : celle de la source « logiciels »), a son tour
@@ -1150,6 +1157,138 @@ def _preparer_la_file(pause_en_ligne=7.0, pause_locale=0.5):
     print(f"[extensions] preparation finie : {faites} phrases pretes", flush=True)
 
 
+# --- boucles sonores des logiciels (2026-11-30) ------------------------------------------
+# Demande de l'utilisateur pour Prismaforge : la machine qui travaille se fait entendre (une frappe de clavier quand
+# l'ordonnateur reflechit). Generique : un logiciel donne ses morceaux (WAV verifies), l'ordonnateur les joue au
+# hasard avec des pauses, sous l'arbitre du son ; sans nouvelle demande, la boucle s'arrete seule.
+
+MAX_MORCEAUX = 16
+MAX_MORCEAU_SEC = 10
+BOUCLE_VIE_SEC = 90
+_boucles = {}                 # (extension, cle) -> _Boucle
+_verrou_boucles = threading.Lock()
+
+
+def _lire_wav(contenu):
+    """(taux, PCM 16 bits mono) d'un WAV, ou Refus."""
+    import io
+    import wave
+    try:
+        donnees = base64.b64decode(contenu or "", validate=True)
+        with wave.open(io.BytesIO(donnees), "rb") as w:
+            if w.getnchannels() != 1 or w.getsampwidth() != 2 or w.getcomptype() != "NONE":
+                raise Refus("wav : PCM 16 bits mono attendu")
+            taux = w.getframerate()
+            if not 8000 <= taux <= 48000:
+                raise Refus("wav : de 8 000 a 48 000 Hz")
+            if w.getnframes() > taux * MAX_MORCEAU_SEC:
+                raise Refus("wav : %d secondes au plus" % MAX_MORCEAU_SEC)
+            pcm = w.readframes(w.getnframes())
+    except (ValueError, EOFError) as exc:
+        raise Refus("wav illisible : %s" % exc)
+    except Exception as exc:  # noqa: BLE001 (wave.Error)
+        if isinstance(exc, Refus):
+            raise
+        raise Refus("wav illisible : %s" % exc)
+    return taux, pcm
+
+
+class _Boucle:
+    def __init__(self):
+        self.morceaux = {}
+        self.volume = 0.5
+        self.pauses = (0.05, 0.6)
+        self.jusqu_a = 0.0
+        self.fil = None
+        self.fini = threading.Event()
+
+    def demarrer(self):
+        if self.fil is not None and self.fil.is_alive():
+            return
+        self.fini = threading.Event()
+        self.fil = threading.Thread(target=self._jouer, daemon=True)
+        self.fil.start()
+
+    def _jouer(self):
+        import audioop
+        import random
+        import subprocess
+        import audio_lock
+        taux = next(iter(self.morceaux.values()))[0]
+        try:
+            aplay = subprocess.Popen(["aplay", "-q", "-D", "default", "-r", str(taux), "-f", "S16_LE", "-c", "1"],
+                                     stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except OSError as exc:
+            print(f"[extensions] boucle : {exc!r}", flush=True)
+            return
+        ticket, pris = audio_lock.superposer("logiciels"), time.time()
+        pas = taux // 10 * 2                    # un dixieme de seconde : l'attenuation suit vite
+        try:
+            while not self.fini.is_set() and time.time() < self.jusqu_a:
+                if time.time() - pris > 45:     # l'entree superposee vit 60 s : on la renouvelle
+                    audio_lock.release(ticket)
+                    ticket, pris = audio_lock.superposer("logiciels"), time.time()
+                morceau = random.choice(list(self.morceaux.values()))[1]
+                lo, hi = self.pauses
+                pause = lo * (hi / lo) ** random.random() if lo > 0 else random.uniform(0, hi)
+                donnees = audioop.mul(morceau, 2, self.volume) + b"\0" * (int(pause * taux) * 2)
+                for i in range(0, len(donnees), pas):
+                    if self.fini.is_set():
+                        break
+                    aplay.stdin.write(audio_lock.scale(donnees[i:i + pas], ticket))
+        except (BrokenPipeError, OSError, ValueError):
+            pass
+        finally:
+            audio_lock.release(ticket)
+            try:
+                aplay.stdin.close()
+            except OSError:
+                pass
+            try:
+                aplay.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                aplay.kill()
+
+
+def son_boucle(cx, req):
+    cle = _nom_sur(req.get("cle"), "cle")
+    action = req.get("action")
+    k = (cx.id, cle)
+    with _verrou_boucles:
+        b = _boucles.get(k)
+        if action == "morceau":
+            n = req.get("n")
+            if isinstance(n, bool) or not isinstance(n, int) or not 0 <= n < MAX_MORCEAUX:
+                raise Refus("n : de 0 a %d" % (MAX_MORCEAUX - 1))
+            taux, pcm = _lire_wav(req.get("wav"))
+            b = b or _Boucle()
+            if any(t != taux for m, (t, _) in b.morceaux.items() if m != n):
+                raise Refus("wav : tous les morceaux au meme taux")
+            if b.fil is not None and b.fil.is_alive():
+                raise Refus("boucle en cours : arrete-la avant de changer ses morceaux")
+            b.morceaux[n] = (taux, pcm)
+            _boucles[k] = b
+            return {"morceaux": len(b.morceaux)}
+        if action == "jouer":
+            if not b or not b.morceaux:
+                raise Refus("aucun morceau pour cette boucle")
+            v = req.get("volume", 0.5)
+            lo, hi = req.get("pause_min_ms", 50), req.get("pause_max_ms", 600)
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0.05 <= v <= 1:
+                raise Refus("volume : de 0.05 a 1")
+            if any(isinstance(x, bool) or not isinstance(x, int) or not 0 <= x <= 10000 for x in (lo, hi)) or lo > hi:
+                raise Refus("pauses : de 0 a 10 000 ms, min <= max")
+            b.volume, b.pauses = float(v), (lo / 1000.0, max(hi, 1) / 1000.0)
+            b.jusqu_a = time.time() + BOUCLE_VIE_SEC
+            b.demarrer()
+            return {"joue": True, "vie": BOUCLE_VIE_SEC}
+        if action == "arreter":
+            if b:
+                b.fini.set()
+            return {"arrete": True}
+    raise Refus("action : morceau, jouer ou arreter")
+
+
 REQUETES = {
     "ticket_proposer": ticket_proposer,
     "ticket_valider": ticket_valider,
@@ -1170,6 +1309,7 @@ REQUETES = {
     "preavis_pret": preavis_pret,
     "voix_catalogue": voix_catalogue,
     "parler": parler,
+    "son_boucle": son_boucle,
     "voix_preparer": voix_preparer,
     "interface_servir": interface_servir,
     "interface_reponse": interface_reponse,
