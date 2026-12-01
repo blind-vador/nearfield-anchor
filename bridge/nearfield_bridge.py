@@ -368,6 +368,11 @@ def mac_voices():
                     voices.append(m.group(1).strip())
         except (OSError, subprocess.TimeoutExpired):
             pass
+        try:  # voix neurales de la machine (2026-12-01, voix_neurale.py) : annoncees avec celles de say
+            import voix_neurale
+            voices += voix_neurale.noms()
+        except Exception:
+            pass
         _mac_voices.update(t=time.time(), liste=voices)
     return _mac_voices["liste"]
 
@@ -390,6 +395,13 @@ def say_to_pi(link, msg):
     if not req or voice not in mac_voices() or not text:
         link.send({"type": "son_fin", "reponse_a": req, "ok": False, "erreur": "voix ou texte invalide"})
         return
+    try:
+        import voix_neurale
+        neurale = voix_neurale.identifiant(voice)
+    except Exception:
+        neurale = None
+    if neurale:
+        return neurale_to_pi(link, req, neurale, text)
     tmp = tempfile.mkdtemp(prefix="voix_mac_")
     try:
         src, wav = os.path.join(tmp, "texte.txt"), os.path.join(tmp, "son.wav")
@@ -415,6 +427,38 @@ def say_to_pi(link, msg):
         link.send({"type": "son_fin", "reponse_a": req, "ok": False, "erreur": repr(exc)[:200]})
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def neurale_to_pi(link, req, voix, text):
+    """Voix neurale (voix_neurale.py) : le texte decoupe en phrases, chaque phrase envoyee des qu'elle est prete
+    (le Pi la joue pendant que la suivante se calcule). Meme format que say : PCM 16 bits mono a SAY_RATE Hz."""
+    import base64
+    import wave
+    import voix_neurale
+    n = 0
+    try:
+        for wav in voix_neurale.Client().morceaux(text, voix, SAY_RATE):
+            try:
+                with wave.open(wav) as w:
+                    if w.getnchannels() != 1 or w.getsampwidth() != 2 or w.getframerate() != SAY_RATE:
+                        raise ValueError("format inattendu")
+                    while True:
+                        data = w.readframes(SAY_CHUNK // 2)
+                        if not data:
+                            break
+                        if not link.send({"type": "son", "reponse_a": req, "n": n,
+                                          "pcm": base64.b64encode(data).decode()}):
+                            return
+                        n += 1
+            finally:
+                try:
+                    os.remove(wav)
+                except OSError:
+                    pass
+        link.send({"type": "son_fin", "reponse_a": req, "ok": True, "taux": SAY_RATE})
+    except Exception as exc:
+        log("voix neurale : %r" % exc)
+        link.send({"type": "son_fin", "reponse_a": req, "ok": n > 0, "erreur": repr(exc)[:200]})
 
 
 # --- TETRA en direct (2026-10-26) ---------------------------------------------------

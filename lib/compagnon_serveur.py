@@ -54,6 +54,8 @@ READ_TIMEOUT_SEC = 120
 VOIX_MAC_SOCKET = "/tmp/voix_mac.sock"
 VOIX_MAC_DELAI_SEC = 15      # premier morceau
 VOIX_MAC_ENTRE_SEC = 10      # entre deux morceaux
+VOIX_NEURALE_DELAI_SEC = 50  # voix neurale du Mac : modele a charger avant la premiere phrase
+VOIX_NEURALE_ENTRE_SEC = 30  # puis une phrase a calculer entre deux envois
 TETRA_SOCKET = "/tmp/tetra_pont.sock"   # radio_watch demande un decodage TETRA en direct
 TETRA_DELAI_SEC = 90         # le decodage dure "secondes" + marge reseau/demarrage
 NUMERIQUE_SOCKET = "/tmp/numerique_pont.sock"   # radio_watch delegue un decodage DMR/P25... (offload)
@@ -492,6 +494,12 @@ class _VoixMac(socketserver.StreamRequestHandler):
                       if voix in ((compagnon.trusted().get(cid) or {}).get("voix_mac") or [])]
         if not cibles or not (req.get("texte") or "").strip():
             return
+        if len(cibles) > 1:     # plusieurs machines ont cette voix (voix neurales) : la plus libre (2026-12-01)
+            try:
+                ordre = [c["id"] for c in compagnon.rank("voix_mac")]
+                cibles.sort(key=lambda t: ordre.index(t[0]) if t[0] in ordre else 99)
+            except Exception:
+                pass
         cid, channel = cibles[0]
         rid = uuid.uuid4().hex
         file = queue.Queue()
@@ -499,7 +507,8 @@ class _VoixMac(socketserver.StreamRequestHandler):
         try:
             _envoyer(cid, channel, {"type": "dire", "id": rid, "texte": req["texte"], "voix": voix,
                           "debit": req.get("debit") or "+0%"})
-            delai = VOIX_MAC_DELAI_SEC
+            neurale = str(voix).startswith("Neurale ")
+            delai = VOIX_NEURALE_DELAI_SEC if neurale else VOIX_MAC_DELAI_SEC
             while True:
                 msg = file.get(timeout=delai)
                 if msg.get("type") == "son_fin":
@@ -508,7 +517,7 @@ class _VoixMac(socketserver.StreamRequestHandler):
                     return
                 self.wfile.write(base64.b64decode(msg.get("pcm") or ""))
                 self.wfile.flush()
-                delai = VOIX_MAC_ENTRE_SEC
+                delai = VOIX_NEURALE_ENTRE_SEC if neurale else VOIX_MAC_ENTRE_SEC
         except queue.Empty:
             print(f"[compagnon] voix mac {voix} : pas de reponse de {cid}")
         except (OSError, ValueError) as exc:

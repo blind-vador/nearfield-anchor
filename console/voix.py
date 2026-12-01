@@ -489,6 +489,41 @@ class Clip:
         self._jeter()
 
 
+class GeminiApercu:
+    """Apercu d'une voix Gemini dans le choix de voix (2026-12-01) : synthese dans un fil, puis lecture si on
+    n'a pas deja change de voix ; rien si Gemini ne repond pas."""
+
+    def __init__(self, text, voice, rate):
+        self._clip, self._fini, self._coupe = None, threading.Event(), False
+        self._guard = threading.Lock()
+        threading.Thread(target=self._run, args=(text, voice, rate), daemon=True).start()
+
+    def _run(self, text, voice, rate):
+        try:
+            import gemini_tts
+            son = gemini_tts.fichier(text, voice, rate)
+            with self._guard:
+                if son and not self._coupe:
+                    self._clip = Clip(son, supprimer=True)
+                elif son:
+                    os.remove(son)
+        except Exception as exc:
+            print(f"[voix] apercu Gemini : {exc!r}", file=sys.stderr)
+        finally:
+            self._fini.set()
+
+    def wait(self, timeout=None):
+        self._fini.wait(timeout)
+        return self._clip.wait(timeout) if self._clip else 0
+
+    def kill(self):
+        with self._guard:
+            self._coupe = True
+            clip = self._clip
+        if clip:
+            clip.kill()
+
+
 class Cloud:
     """Son Microsoft joue au fil de l'eau (mpg123 lit le MP3 sur son entree),
     relais espeak si rien n'arrive dans FIRST_AUDIO_SEC. keep : chemin ou
@@ -870,6 +905,8 @@ def preview(text, voice, rate, pitch=None):
         voice = random.choice(piper_out.announce_voice_ids() or [piper_out.DEFAULT_VOICE])
     elif voice == voix_sources.ALEATOIRE:
         voice = random.choice(EDGE_VOICES)
+    if voice.startswith("gemini:"):
+        return _set_current(GeminiApercu(text, voice, rate))
     if is_piper(voice):
         voice = piper_out.canonical(voice)
         path = _cached(text, voice, rate)

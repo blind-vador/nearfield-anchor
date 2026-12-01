@@ -262,7 +262,7 @@ def tirage(mode, ms_ok=None):
 
 
 # Le Mac compte plusieurs familles de voix, chacune avec son score (2026-11-06).
-MAC_FAMILLES = ("mac_eloquence", "mac_nuance", "mac_premium")
+MAC_FAMILLES = ("mac_eloquence", "mac_nuance", "mac_premium", "mac_neurale")
 FOURNISSEURS = ("microsoft",) + MAC_FAMILLES + ("google", "piper", "mbrola")
 # Le Mac ne donne que des noms (say -v ?). Liste verifiee sur les identifiants
 # com.apple.eloquence.* ; le reste vient de com.apple.voice.compact ou .enhanced.
@@ -276,6 +276,8 @@ _PREFS_MAC = "_voix_mac"   # niveau de chaque voix du Mac, a l'interieur du poid
 
 def famille_mac(nom):
     """Famille d'une voix du Mac, d'apres son nom."""
+    if nom.startswith("Neurale "):          # voix neurales de la machine (bridge/voix_neurale.py, 2026-12-01)
+        return "mac_neurale"
     if nom.split(" (", 1)[0] in _MAC_ELOQUENCE:
         return "mac_eloquence"
     return "mac_premium" if "(Premium)" in nom else "mac_nuance"
@@ -463,6 +465,12 @@ def choisir(source, ms_ok=None):
         voix = ESPEAK
     if voix == ESPEAK:
         return {"moteur": ESPEAK, "voix": ESPEAK, "debit": r["debit"], "hauteur": NEUTRE_HAUTEUR, "aleatoire": False}
+    if voix.startswith("gemini:"):          # voix Gemini choisie pour une annonce (2026-12-01) : lue en flux
+        import gemini_tts
+        if gemini_tts.disponible():
+            return {"moteur": "gemini", "voix": voix, "debit": r["debit"], "hauteur": NEUTRE_HAUTEUR,
+                    "aleatoire": False}
+        return secours(source)
     if voix.startswith("piper:"):
         voix = piper_out.canonical(voix)
         if piper_out.resolve(voix):
@@ -607,6 +615,8 @@ def nom_voix(voix):
         return "aléatoire, voix distantes"
     if voix == ESPEAK:
         return "espeak"
+    if voix.startswith("gemini:"):
+        return voix.split(":", 1)[1] + " (Gemini)"
     if voix.startswith("piper:"):
         return piper_out.label(piper_out.canonical(voix)).split(",")[0]
     parts = voix.split("-")

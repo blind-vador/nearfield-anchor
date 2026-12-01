@@ -34,6 +34,10 @@ ECHO_MAX = 100
 def voice_label(voice):
     if voice == voix.ESPEAK:
         return dire("voix.espeak_label")
+    if voice.startswith("gemini:"):   # voix neurales Gemini (annonces seulement, 2026-12-01)
+        import gemini_tts
+        nom = voice.split(":", 1)[1]
+        return dire("voix.gemini_label", nom="%s, %s" % (nom, gemini_tts.VOIX.get(nom, "")))
     if voix.is_piper(voice):
         moteur = voix.piper_out.canonical(voice)[6:].partition("#")[0]
         if moteur in ("mac", "google", "mbrola"):  # voix d'ailleurs (2026-10-22)
@@ -105,7 +109,7 @@ def _label(voice):
     if voice == voix_sources.ALEATOIRE_DISTANT:
         return dire("voix.aleatoire_distant_label")
     text = voice_label(voice)
-    if not voix.is_piper(voice) and voice != voix.ESPEAK and not voix.cloud_ok():
+    if not voix.is_piper(voice) and voice != voix.ESPEAK and not voice.startswith("gemini:") and not voix.cloud_ok():
         text += ", " + dire("voix.microsoft_absent")
     return text
 
@@ -182,6 +186,17 @@ def _choisir_effet(choice, rate, current, key_source, out):
             pass
 
 
+def _voix_gemini(source):
+    """Voix Gemini proposees pour une annonce (pas la console ni les touches : trop lentes pour repondre)."""
+    if source not in voix_sources.ANNONCES:
+        return []
+    try:
+        import gemini_tts
+        return [v["id"] for v in gemini_tts.catalogue()]
+    except Exception:
+        return []
+
+
 def _regler(source, key_source, say, out):
     """Etapes 1 a 4 pour une source ; rien n'est enregistre si on sort par Echap."""
     nom = voix_sources.SOURCES[source]
@@ -192,7 +207,7 @@ def _regler(source, key_source, say, out):
     # Les quatre "aleatoire" (2026-10-22), puis les voix une a une.
     voices = [voix_sources.ALEATOIRE_TOUT, voix_sources.ALEATOIRE_DISTANT, voix_sources.ALEATOIRE_PIPER,
               voix_sources.ALEATOIRE] + voix.piper_out.voice_ids(lang=None) \
-        + EDGE_TTS_VOICES + [voix.ESPEAK]
+        + EDGE_TTS_VOICES + _voix_gemini(source) + [voix.ESPEAK]
     current = voix.piper_out.canonical(r["voix"])
     # Presentation au debit neutre : elle est preparee d'avance pour chaque voix.
     choice = _pick(voices, [_label(v) for v in voices], current,
@@ -210,7 +225,7 @@ def _regler(source, key_source, say, out):
         if rate is None:
             return inchange
         new["debit"] = rate
-        if not voix_sources.locale(choice):
+        if not voix_sources.locale(choice) and not choice.startswith("gemini:"):   # hauteur : Microsoft seulement
             pitches, labels = _avec_actuel(PITCHES, PITCHES.values(), r.get("hauteur", "+0Hz"))
             pitch = _pick(pitches, labels, r.get("hauteur", "+0Hz"),
                           lambda i, text: voix.preview(dire("voix.apercu_hauteur", hauteur=text), choice, rate,

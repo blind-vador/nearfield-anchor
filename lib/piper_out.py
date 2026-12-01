@@ -205,6 +205,8 @@ def label(voice_id):
     """Nom parle d'une voix : "Siwis, qualite moyenne", "Jessica (UPMC)"... """
     voice_id = canonical(voice_id)
     name, _, spk = voice_id[6:].partition("#")
+    if name == "mac" and spk.startswith("Neurale "):   # voix neurale du Mac (bridge/voix_neurale.py)
+        return f"{spk[8:]}, voix neurale du Mac"
     if name == "mac":
         nom = (spk.replace(" (Enhanced)", " améliorée").replace(" (Premium)", " premium")
                .replace(" (Français (Canada))", ", accent canadien").replace(" (Français (France))", ""))

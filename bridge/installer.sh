@@ -45,7 +45,7 @@ echo "-- module compagnon : fichiers --"
 mkdir -p "$DEST/bin" "$BUILD"
 cp "$HERE/nearfield_bridge.py" "$HERE/meteor.py" "$HERE/pont_protocole.py" "$HERE/puissance.py" "$HERE/juges_radio.py" "$HERE/tetra_neo.py" "$HERE/lora_decode.py" "$HERE/decrire_images.py" "$HERE/whisper_radio.py" "$HERE/examen_mac.py" "$HERE/tickets_partages.py" "$HERE/cles_reception.py" \
     "$HERE/voix_piper.py" "$HERE/voix_piper_worker.py" "$HERE/numerique_neo.py" "$HERE/iq_fanout.py" \
-    "$HERE/iq_reduit.py" "$HERE/travaux_externes.py" "$DEST/"
+    "$HERE/iq_reduit.py" "$HERE/travaux_externes.py" "$HERE/voix_neurale.py" "$DEST/"
 # Decodeurs Python du scanner (2026-11-01) : les memes qu'au Pi (lib/), pour que
 # Pi et compagne rendent les memes verdicts ; RNNoise compile a part (dylib).
 mkdir -p "$DEST/decodeurs/rnnoise_lib"
@@ -104,6 +104,13 @@ if [ "$(uname)-$(uname -m)" = "Darwin-arm64" ]; then
         "$UV" pip install -q --python "$DEST/vlm-venv/bin/python" mlx-vlm argostranslate transformers torch
     fi
     "$DEST/vlm-venv/bin/python" -c "import mlx_vlm; print('mlx-vlm : pret')" || echo "!! vlm-venv incomplet"
+fi
+
+# Voix neurales (voix_neurale.py, 2026-12-01) : Qwen3-TTS par mlx-audio, Apple Silicon seulement ;
+# environ 3,5 Go (environnement, modeles, voix forgees) dans $DEST/voix-neurale. NEARFIELD_SANS_VOIX_NEURALE=1 : non.
+if [ "$(uname)-$(uname -m)" = "Darwin-arm64" ] && [ -z "${NEARFIELD_SANS_VOIX_NEURALE:-}" ]; then
+    echo "-- voix neurales (Qwen3-TTS, mlx-audio) --"
+    PATH="$(dirname "$UV"):$PATH" "$PY" "$DEST/voix_neurale.py" --installer || echo "!! voix neurales incompletes"
 fi
 
 echo "-- GNU Radio et gr-lora_sdr (decodage LoRa) --"

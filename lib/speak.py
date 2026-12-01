@@ -62,6 +62,7 @@ EDGE_TTS_VOICES = [
     "fr-CH-ArianeNeural",
     "fr-CH-FabriceNeural",
 ]
+MORCEAU_GEMINI = 220  # voix Gemini lue en flux : morceaux de 220 caracteres au plus (FluxGemini)
 EDGE_TTS_TIMEOUT_SEC = 8  # borne dure sur l'appel reseau lui-meme (thread de fond)
 # Delai supplementaire tolere APRES la fin du son d'accompagnement pour
 # laisser la synthese cloud se terminer si elle n'etait pas tout a fait
@@ -310,6 +311,81 @@ def speak_with_lead_sound(sound_path, text, sound_timeout_sec=15, label="speak",
     _annoncer(sound_path, text, sound_timeout_sec, label, repetitive, reverb, source)
 
 
+class FluxGemini:
+    """Voix Gemini en flux (2026-12-01, demande de l'utilisateur : Gemini est lent) : le texte est decoupe en
+    morceaux (lib/decoupe_voix.py, MORCEAU_GEMINI caracteres), chacun synthetise a son tour dans un fil ; le premier
+    se joue des qu'il arrive, les suivants se calculent pendant qu'on l'ecoute. Un texte court reste en un morceau
+    (une seule requete, comme avant)."""
+
+    def __init__(self, text, choix):
+        import decoupe_voix
+        import queue
+        self.choix = choix
+        self.morceaux = decoupe_voix.morceaux(" ".join((text or "").split()), MORCEAU_GEMINI) or []
+        self.file = queue.Queue()
+        self.fini = False
+        threading.Thread(target=self._produire, daemon=True).start()
+
+    def _produire(self):
+        import gemini_tts
+        for m in self.morceaux:
+            if self.fini:
+                break
+            son = gemini_tts.fichier(m, self.choix["voix"], self.choix.get("debit"))
+            self.file.put(son)
+            if not son:
+                break
+        self.file.put(None)
+
+    def premier(self):
+        """Le premier son (attendu), ou None si Gemini ne repond pas."""
+        import queue
+        try:
+            self._premier = self.file.get(timeout=60)
+        except queue.Empty:
+            self._premier = None
+        return self._premier
+
+    def jouer(self, label, reverb=False, effet=None, apres_premier=None):
+        """Joue le premier son puis les suivants a mesure ; rend le nombre de morceaux dits. Un morceau qui manque
+        (quota, reseau) arrete la lecture : le debut est dit, pas de voix de secours au milieu."""
+        import queue
+        dits, son = 0, getattr(self, "_premier", None)
+        try:
+            while son:
+                play_sound_effect(son, timeout_sec=_speech_timeout(son), label=label, reverb=reverb, effet=effet)
+                dits += 1
+                _effacer(son)
+                if dits == 1 and apres_premier:
+                    apres_premier()
+                if audio_lock.dropped():
+                    break
+                try:
+                    son = self.file.get(timeout=30)
+                except queue.Empty:
+                    son = None
+            return dits
+        finally:
+            self.arreter()
+
+    def arreter(self):
+        self.fini = True
+        import queue
+        while True:
+            try:
+                _effacer(self.file.get_nowait())
+            except queue.Empty:
+                return
+
+
+def _effacer(chemin):
+    if chemin:
+        try:
+            os.remove(chemin)
+        except OSError:
+            pass
+
+
 def _gemini_garde(text, choix):
     """(chemin, temporaire) de la phrase dite par cette voix Gemini : l'echantillon garde s'il existe,
     sinon fabrique et garde (dossier de la phrase repetitive) ; (None, False) si Gemini ne repond pas."""
@@ -389,7 +465,7 @@ def parler(text, voix=None, debit=None, hauteur=None, source="logiciels", garder
     Rend la voix qui a parlé, ou None si une source plus importante l'a fait taire."""
     import audio_lock
     choix = voix_sources.choix_impose(voix, source, debit, hauteur)
-    son, temporaire = None, True
+    son, temporaire, flux = None, True, None
     if choix.get("moteur") == "gemini":
         # Voix neurale de Gemini : synthèse avant de prendre son tour (2 à 5 s chez Google), ou
         # l'échantillon gardé ; pas de son (quota, réseau) : la voix réglée pour la source dit la phrase.
@@ -402,7 +478,8 @@ def parler(text, voix=None, debit=None, hauteur=None, source="logiciels", garder
             if garder:
                 son, temporaire = _gemini_garde(text, choix)
             else:
-                son = gemini_tts.fichier(text, choix["voix"], choix.get("debit"))
+                flux = FluxGemini(text, choix)
+                son = flux.premier()
         finally:
             if attente is not None:
                 attente.stop()
@@ -413,7 +490,12 @@ def parler(text, voix=None, debit=None, hauteur=None, source="logiciels", garder
     try:
         if lock.dropped:
             return None
-        if son:
+        if son and flux is not None:
+            print(f"[voix] {source} : {choix['voix']}, en flux")
+            print(text)
+            flux.jouer(source)
+            son = None
+        elif son:
             print(f"[voix] {source} : {choix['voix']}")
             print(text)
             play_sound_effect(son, timeout_sec=_speech_timeout(son), label=source)
@@ -422,6 +504,8 @@ def parler(text, voix=None, debit=None, hauteur=None, source="logiciels", garder
         return choix.get("voix")
     finally:
         audio_lock.release(lock)
+        if flux is not None:
+            flux.arreter()
         if son and temporaire:
             try:
                 os.remove(son)
@@ -471,6 +555,36 @@ def _annoncer(sound_path, text, sound_timeout_sec=15, label="speak", repetitive=
         lead()
         _dire_sans_cache(text, choix, label, reverb, effet)
         return
+    if choix.get("moteur") == "gemini":
+        # Voix Gemini reglee pour cette source (commande voix, 2026-12-01) : en flux ; muette, la voix de secours.
+        if repetitive:              # phrase qui revient : gardee entiere (quota), rejouee sans synthese
+            son, temporaire = _gemini_garde(text, choix)
+            if son:
+                try:
+                    play(son)
+                finally:
+                    if temporaire:
+                        _effacer(son)
+                return
+        attente = piper_out.Attente()
+        flux = FluxGemini(text, choix)
+        try:
+            premier = flux.premier()
+        finally:
+            attente.stop()
+        if premier:
+            print(text)
+            if sound_path and not lead_done[0]:
+                lead()
+            flux.jouer(label, reverb=reverb, effet=effet)
+            return
+        flux.arreter()
+        choix = voix_sources.secours(source)
+        print(f"[voix] Gemini muette, secours {choix.get('voix')}")
+        if voix_sources.en_direct(choix):
+            lead()
+            _dire_sans_cache(text, choix, label, reverb, effet)
+            return
     if choix["moteur"] in ("edge", "piper") and not voix_sources.phrase_entiere(choix):
         # Nombres et indicatifs : colles depuis les mots en cache.
         # Google et le Mac passent en une phrase, plus bas.

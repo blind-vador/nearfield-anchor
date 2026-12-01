@@ -37,6 +37,7 @@ with warnings.catch_warnings():
 TAUX = 22050
 MAC_SOCKET = "/tmp/voix_mac.sock"
 MAC_DELAI_SEC = 20
+MAC_NEURALE_DELAI_SEC = 60   # voix neurale : le modele se charge (~15 s) avant la premiere phrase
 GOOGLE_URL = "https://translate.google.com/translate_tts"
 GOOGLE_MAX = 180
 GOOGLE_DELAI_SEC = 15
@@ -55,7 +56,7 @@ def _debit(length_scale):
 
 def _mac(voix, texte, length_scale):
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(MAC_DELAI_SEC)
+    s.settimeout(MAC_NEURALE_DELAI_SEC if voix.startswith("Neurale ") else MAC_DELAI_SEC)
     s.connect(MAC_SOCKET)
     s.sendall((json.dumps({"texte": texte, "voix": voix, "debit": _debit(length_scale)}) + "\n").encode())
     try:
