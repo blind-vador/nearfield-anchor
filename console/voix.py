@@ -890,6 +890,15 @@ def say_blocking(text, encore=None):
     proc.wait(timeout=espeak_out.duree_max(text))
 
 
+def ecouter_fichier(path, supprimer=False):
+    """Un son deja pret (essai d'un personnage de voix neurale, 2026-12-01) : joue comme une reponse, coupe par
+    une touche."""
+    global _canal
+    stop()
+    _canal = "reponses"
+    return _set_current(Clip(path, supprimer))
+
+
 def preview(text, voice, rate, pitch=None):
     """Fait entendre `text` avec une voix, un debit et une hauteur (choix de
     la voix) : son en cache s'il existe, sinon en direct, garde. Voix

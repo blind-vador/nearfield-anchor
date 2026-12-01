@@ -447,7 +447,7 @@ def run_command(line, key_source, last_response):
     if cmd.name == "voitures":
         return commands.voitures_cmd(line)
     if cmd.name == "voix":
-        return voix_cmd.run(key_source, voix.say, out)
+        return voix_cmd.run(key_source, voix.say, out, read_line)
     if cmd.name == "appairage":
         return appairage.run(key_source, voix.say, out)
     if cmd.name == "compagnon":

@@ -94,6 +94,9 @@ def vers_v2(m):
         if t == "dire":
             return _sans_none({"type": "dire", "id": m["id"], "texte": m["texte"], "voix": m.get("voix"),
                                "debit": _debit_pct(m.get("debit"))})
+        if t == "personnage":     # voix neurale a creer (2026-12-01) : texte borne, jamais une commande
+            return _sans_none({"type": "personnage", "id": m["id"], "action": m["action"], "nom": m["nom"],
+                               "description": m.get("description") or None, "essai": m.get("essai") or None})
         if t == "tetra":
             return dict(_ecoute(m), type="tetra_demande", id=m["id"])
         if t == "numerique":
@@ -131,7 +134,8 @@ def vers_v2(m):
         if t == "son_fin":
             return _sans_none({"type": "dire_fin", "id": _id(), "reponse_a": m["reponse_a"], "ok": bool(m.get("ok")),
                                "taux": int(m["taux"]) if m.get("taux") else None,
-                               "erreur": str(m["erreur"])[:4000] if m.get("erreur") else None})
+                               "erreur": str(m["erreur"])[:4000] if m.get("erreur") else None,
+                               "essai": m.get("essai") or None})
         if t == "tetra_resultat":
             return _sans_none({
                 "type": "tetra_resultat", "id": _id(), "reponse_a": m["reponse_a"], "ok": bool(m.get("ok")),
@@ -180,6 +184,9 @@ def depuis_v2(m, hote=None):
         d = m.get("debit")
         return {"type": "dire", "id": m["id"], "texte": m["texte"], "voix": m.get("voix"),
                 "debit": "%+d%%" % d if d is not None else "+0%"}
+    if t == "personnage":
+        return {"type": "personnage", "id": m["id"], "action": m["action"], "nom": m["nom"],
+                "description": m.get("description"), "essai": m.get("essai")}
     if t in ("tetra_demande", "numerique_demande"):
         if not hote:
             raise NonTraduisible("adresse de l'ordonnateur inconnue")
@@ -215,7 +222,7 @@ def depuis_v2(m, hote=None):
         return r
     if t == "dire_fin":
         return _sans_none({"type": "son_fin", "reponse_a": m["reponse_a"], "ok": m["ok"], "taux": m.get("taux"),
-                           "erreur": m.get("erreur")})
+                           "erreur": m.get("erreur"), "essai": m.get("essai")})
     if t in ("tetra_resultat", "numerique_resultat"):
         r = {k: v for k, v in m.items() if k != "id"}
         if t == "numerique_resultat":

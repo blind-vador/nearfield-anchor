@@ -25,6 +25,9 @@ pub const PROFONDEUR_DONNEES: usize = 6;
 /// Durée d'écoute demandée à une machine (TETRA, numérique).
 pub const MAX_SECONDES: u32 = 3600;
 pub const MAX_LISTE: usize = 256;
+/// Personnage d'une voix neurale : nom dit, description qui forge le timbre (en caractères).
+pub const MAX_NOM_PERSONNAGE: usize = 40;
+pub const MAX_DESCRIPTION: usize = 600;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -92,6 +95,18 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         debit: Option<i32>,
     },
+    /// Personnage d'une voix neurale de la machine (2026-12-01) : `essai` fait entendre la description (réponse en
+    /// `morceau` puis `dire_fin`, comme un `dire`), `enregistrer` l'ajoute aux voix de la machine (en gardant le son
+    /// de l'essai nommé), `retirer` l'enlève. La description forge un timbre : un texte, jamais une commande.
+    Personnage {
+        id: String,
+        action: String,
+        nom: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        essai: Option<String>,
+    },
     /// Réponse finale à un `dire` (le son est arrivé en `morceau`, flux = id du `dire`).
     DireFin {
         id: String,
@@ -101,6 +116,9 @@ pub enum Message {
         taux: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         erreur: Option<String>,
+        /// Réponse à un `personnage` « essai » : l'identifiant du son à garder si on l'enregistre.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        essai: Option<String>,
     },
     Morceau {
         id: String,
@@ -408,6 +426,7 @@ impl Message {
             | Message::Progression { id, .. }
             | Message::Resultat { id, .. }
             | Message::Dire { id, .. }
+            | Message::Personnage { id, .. }
             | Message::Morceau { id, .. }
             | Message::Oubli { id, .. }
             | Message::ValidationDemande { id, .. }
@@ -446,11 +465,12 @@ impl Message {
             }
             Message::TravailFini { travail, .. } => nom_sur(travail),
             Message::Tickets { ids, .. } => liste("ids", ids, MAX_LISTE, nom_sur),
-            Message::DireFin { reponse_a, taux, erreur, .. } => {
+            Message::DireFin { reponse_a, taux, erreur, essai, .. } => {
                 court("reponse_a", reponse_a)?;
                 if taux.map_or(false, |t| t == 0 || t > 192_000) {
                     return Err(Erreur::Message("taux".into()));
                 }
+                essai.as_deref().map_or(Ok(()), |e| simple("essai", e))?;
                 texte_opt("erreur", erreur)
             }
             Message::TetraDemande { port, freq_hz, gain, secondes, max_secondes, ppm, .. } => {
@@ -531,6 +551,20 @@ impl Message {
                     return Err(Erreur::Message("débit".into()));
                 }
                 Ok(())
+            }
+            Message::Personnage { action, nom, description, essai, .. } => {
+                if !matches!(action.as_str(), "essai" | "enregistrer" | "retirer") {
+                    return Err(Erreur::Message("action de personnage".into()));
+                }
+                court("nom", nom)?;
+                if nom.chars().count() > MAX_NOM_PERSONNAGE {
+                    return Err(Erreur::Message("nom de personnage trop long".into()));
+                }
+                if description.as_deref().map_or(false, |d| d.chars().count() > MAX_DESCRIPTION
+                                                         || d.chars().any(char::is_control)) {
+                    return Err(Erreur::Message("description de personnage".into()));
+                }
+                essai.as_deref().map_or(Ok(()), |e| simple("essai", e))
             }
             Message::Morceau { flux, donnees, piste, taux, .. } => {
                 court("flux", flux)?;
@@ -708,6 +742,28 @@ mod tests {
         assert!(Message::decoder(br#"{"type":"progression","id":"x","travail":"t","etape":"e","pourcentage":101}"#).is_err());
         let long = format!(r#"{{"type":"dire","id":"x","texte":"{}"}}"#, "a".repeat(MAX_TEXTE + 1));
         assert!(Message::decoder(long.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn personnages() {
+        let e = r#"{"type":"personnage","id":"p1","action":"essai","nom":"Margot","description":"Voix de femme, douce."}"#;
+        let m = Message::decoder(e.as_bytes()).unwrap();
+        assert_eq!(Message::decoder(&m.encoder().unwrap()).unwrap(), m);
+        Message::decoder(br#"{"type":"personnage","id":"p2","action":"enregistrer","nom":"Margot","essai":"a1b2"}"#)
+            .unwrap();
+        Message::decoder(br#"{"type":"dire_fin","id":"f","reponse_a":"p1","ok":true,"essai":"0123abcd"}"#).unwrap();
+        assert!(Message::decoder(br#"{"type":"dire_fin","id":"f","reponse_a":"p1","ok":true,"essai":"a/b"}"#).is_err());
+        let longue = format!(r#"{{"type":"personnage","id":"p","action":"essai","nom":"M","description":"{}"}}"#,
+                             "a".repeat(MAX_DESCRIPTION + 1));
+        for faux in [
+            r#"{"type":"personnage","id":"p","action":"executer","nom":"M"}"#,
+            r#"{"type":"personnage","id":"p","action":"essai","nom":""}"#,
+            r#"{"type":"personnage","id":"p","action":"enregistrer","nom":"M","essai":"../x"}"#,
+            r#"{"type":"personnage","id":"p","action":"essai","nom":"M","commande":"rm"}"#,
+            longue.as_str(),
+        ] {
+            assert!(Message::decoder(faux.as_bytes()).is_err(), "{faux}");
+        }
     }
 
     #[test]

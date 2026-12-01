@@ -379,25 +379,120 @@ def _preferences(key_source, say, out):
     return dire("voix.preferences_fermees")
 
 
-def run(key_source, say, out):
+def neurales_presentes():
+    """Vrai si une machine connue annonce des voix neurales locales (elle sait forger un personnage)."""
+    try:
+        import piper_out
+        return any(str(n).startswith("Neurale ") for n in piper_out.voix_mac_connues())
+    except Exception:
+        return False
+
+
+def _demander_personnage(action, nom, description=None, essai=None):
+    import compagnon_serveur
+    return compagnon_serveur.personnage(action, nom, description, essai)
+
+
+def _effacer(chemin):
+    if chemin:
+        try:
+            os.remove(chemin)
+        except OSError:
+            pass
+
+
+def creer_personnage(key_source, say, out, read_line, demander=None):
+    """Creer un personnage de voix neurale (2026-12-01) : un nom, une description de la voix, une presentation
+    d'essai dite par la machine dans cette voix, ajustee autant qu'il faut, puis enregistree. Il rejoint les voix de
+    la machine (annoncees au Pi : « Neurale <nom> »), donc les voix a choisir ici et le tirage aleatoire, et
+    Prismaforge peut le donner a une machine."""
+    demander = demander or _demander_personnage
+    say(dire("voix.personnage_nom"))
+    out(dire("voix.personnage_nom") + "\n> ")
+    nom = " ".join(read_line(key_source).split())
+    if not nom:
+        return dire("voix.personnage_annule")
+    say(dire("voix.personnage_description", nom=nom))
+    out(dire("voix.personnage_description", nom=nom) + "\n> ")
+    description = " ".join(read_line(key_source).split())
+    if not description:
+        return dire("voix.personnage_annule")
+    essai, wav, a_essayer, message = None, None, True, ""
+    try:
+        while True:
+            if a_essayer:
+                say(dire("voix.personnage_prepare", nom=nom))
+                out(dire("voix.personnage_prepare", nom=nom) + "\n")
+                r = demander("essai", nom, description)
+                _effacer(wav)
+                essai, wav = (r.get("essai"), r.get("wav")) if r.get("ok") else (None, None)
+                message = "" if wav else dire("voix.personnage_echec", raison=r.get("erreur") or "?")
+                a_essayer = False
+                if wav:
+                    voix.ecouter_fichier(wav).wait()
+            choix = ["ecouter", "completer", "reecrire", "relire", "nom", "enregistrer", "annuler"]
+            labels = [dire("voix.personnage_choix_" + c) for c in choix]
+            i = _choose(labels, 0 if wav else 1, lambda k, text: say(text), key_source, out,
+                        dire("voix.personnage_titre", nom=nom), "voix_personnage",
+                        consigne=dire("voix.personnage_consigne"), prefix=message)
+            message = ""
+            c = choix[i] if i is not None else "annuler"
+            if c == "annuler":
+                return dire("voix.personnage_annule")
+            if c == "ecouter":
+                if wav:
+                    voix.ecouter_fichier(wav).wait()
+                else:
+                    a_essayer = True
+            elif c == "relire":
+                message = dire("voix.personnage_relire", description=description)
+            elif c in ("completer", "reecrire", "nom"):
+                cle = {"completer": "voix.personnage_completer", "reecrire": "voix.personnage_reecrire",
+                       "nom": "voix.personnage_nom"}[c]
+                say(dire(cle))
+                out(dire(cle) + "\n> ")
+                saisi = " ".join(read_line(key_source).split())
+                if saisi:
+                    if c == "nom":
+                        nom = saisi
+                    else:
+                        description = f"{description} {saisi}" if c == "completer" else saisi
+                    a_essayer = True
+            elif c == "enregistrer":
+                say(dire("voix.personnage_enregistrement", nom=nom))
+                r = demander("enregistrer", nom, description, essai)
+                if r.get("ok"):
+                    return dire("voix.personnage_enregistre", nom=nom)
+                message = dire("voix.personnage_echec", raison=r.get("erreur") or "?")
+    finally:
+        _effacer(wav)
+
+
+def run(key_source, say, out, read_line=None):
     """Commande "voix" : chaque source (console, touches du clavier, chaque
     veille) a sa voix principale (ou aleatoire), son debit et sa hauteur, sa
     voix de secours Piper (ou aleatoire) et son debit.
     Si une veille est sur « toutes les voix », la première entrée règle
-    le poids de chaque fournisseur."""
+    le poids de chaque fournisseur. Si une machine a des voix neurales locales,
+    une entree cree un personnage (sa voix decrite et nommee)."""
     sources = list(voix_sources.SOURCES)
     pos, message = 0, ""
     while True:
-        prefs = voix_sources.aleatoire_tout_actif()
-        labels = ([dire("voix.preferences_aleatoires")] if prefs else []) + [
-            f"{voix_sources.SOURCES[s]} : {voix_sources.resume(s)}" for s in sources]
-        index = _choose(labels, pos, lambda i, text: say(text), key_source, out, dire("voix.titre_sources"),
-                        "voix_sources", consigne=dire("voix.consigne_sources"), prefix=message)
+        entrees = []
+        if read_line and neurales_presentes():
+            entrees.append(("personnage", dire("voix.personnage_creer")))
+        if voix_sources.aleatoire_tout_actif():
+            entrees.append(("preferences", dire("voix.preferences_aleatoires")))
+        entrees += [(s, f"{voix_sources.SOURCES[s]} : {voix_sources.resume(s)}") for s in sources]
+        index = _choose([e[1] for e in entrees], min(pos, len(entrees) - 1), lambda i, text: say(text), key_source,
+                        out, dire("voix.titre_sources"), "voix_sources", consigne=dire("voix.consigne_sources"),
+                        prefix=message)
         if index is None:
             return dire("voix.reglages_fermes")
-        if prefs and index == 0:
-            pos = 0
+        pos, quoi = index, entrees[index][0]
+        if quoi == "personnage":
+            message = creer_personnage(key_source, say, out, read_line)
+        elif quoi == "preferences":
             message = _preferences(key_source, say, out)
-            continue
-        pos = index
-        message = _regler(sources[index - (1 if prefs else 0)], key_source, say, out)
+        else:
+            message = _regler(quoi, key_source, say, out)

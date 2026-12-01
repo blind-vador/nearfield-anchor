@@ -498,6 +498,46 @@ def neurale_to_pi(link, req, voix, text):
         link.send({"type": "son_fin", "reponse_a": req, "ok": n > 0, "erreur": repr(exc)[:200]})
 
 
+def personnage_to_pi(link, msg):
+    """Personnage d'une voix neurale (2026-12-01, commande voix du Pi) : "essai" renvoie la presentation dite dans
+    la voix decrite (son puis son_fin, comme "dire", avec l'identifiant de l'essai dans "essai") ; "enregistrer" et
+    "retirer" changent les voix annoncees au Pi (relues au battement)."""
+    import base64
+    import wave
+    req = msg.get("id")
+    try:
+        import voix_neurale
+        r = voix_neurale.Client().personnage(msg.get("action"), msg.get("nom"), msg.get("description"),
+                                             msg.get("essai"), SAY_RATE)
+    except Exception as exc:
+        link.send({"type": "son_fin", "reponse_a": req, "ok": False, "erreur": str(exc)[:300]})
+        return
+    _mac_voices["t"] = 0                    # la liste des voix change : relue au prochain battement
+    if msg.get("action") != "essai":
+        link.send({"type": "son_fin", "reponse_a": req, "ok": True})
+        return
+    n = 0
+    try:
+        with wave.open(r["wav"]) as w:
+            while True:
+                data = w.readframes(SAY_CHUNK // 2)
+                if not data:
+                    break
+                if not link.send({"type": "son", "reponse_a": req, "n": n, "pcm": base64.b64encode(data).decode()}):
+                    return
+                n += 1
+        # L'identifiant de l'essai revient au Pi : il le redonne pour "enregistrer" ce son-la.
+        link.send({"type": "son_fin", "reponse_a": req, "ok": True, "taux": SAY_RATE, "essai": r["essai"]})
+    except Exception as exc:
+        log("personnage : %r" % exc)
+        link.send({"type": "son_fin", "reponse_a": req, "ok": False, "erreur": repr(exc)[:200]})
+    finally:
+        try:
+            os.remove(r["wav"])
+        except OSError:
+            pass
+
+
 # --- TETRA en direct (2026-10-26) ---------------------------------------------------
 # Le Pi sert son dongle par rtl_tcp pendant une fenetre du scanner et demande
 # "tetra" {id, host, port, freq_hz, gain, secondes} par la liaison ; cette
@@ -1240,6 +1280,8 @@ class Link(threading.Thread):
             _tickets_reveil.set()
         elif t == "dire":
             threading.Thread(target=say_to_pi, args=(self, msg), daemon=True).start()
+        elif t == "personnage":
+            threading.Thread(target=personnage_to_pi, args=(self, msg), daemon=True).start()
         elif t == "tetra":
             threading.Thread(target=tetra_to_pi, args=(self, msg), daemon=True).start()
         elif t == "numerique":

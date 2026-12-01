@@ -56,6 +56,8 @@ VOIX_MAC_DELAI_SEC = 15      # premier morceau
 VOIX_MAC_ENTRE_SEC = 10      # entre deux morceaux
 VOIX_NEURALE_DELAI_SEC = 50  # voix neurale du Mac : modele a charger avant la premiere phrase
 VOIX_NEURALE_ENTRE_SEC = 30  # puis une phrase a calculer entre deux envois
+PERSONNAGE_SOCKET = "/tmp/personnage_mac.sock"   # commande voix : creer un personnage de voix neurale (2026-12-01)
+PERSONNAGE_DELAI_SEC = 300   # le modele de forge se charge puis dit la presentation
 TETRA_SOCKET = "/tmp/tetra_pont.sock"   # radio_watch demande un decodage TETRA en direct
 TETRA_DELAI_SEC = 90         # le decodage dure "secondes" + marge reseau/demarrage
 NUMERIQUE_SOCKET = "/tmp/numerique_pont.sock"   # radio_watch delegue un decodage DMR/P25... (offload)
@@ -527,6 +529,101 @@ class _VoixMac(socketserver.StreamRequestHandler):
             _demandes_voix.pop(rid, None)
 
 
+def machines_neurales():
+    """(id, canal) des machines connectees qui annoncent des voix neurales (elles savent creer un personnage)."""
+    with _lock:
+        return [(cid, ch) for cid, ch in _channels.items()
+                if any(str(v).startswith("Neurale ") for v in (compagnon.trusted().get(cid) or {}).get("voix_mac") or [])]
+
+
+class _PersonnageMac(socketserver.StreamRequestHandler):
+    """Commande voix : {action, nom, description, essai} -> une ligne JSON {ok, erreur, essai, wav}. Pour un essai,
+    wav est un fichier temporaire (a effacer apres ecoute) de la presentation dite dans la voix decrite."""
+
+    def _rendre(self, r):
+        try:
+            self.wfile.write((json.dumps(r, ensure_ascii=False) + "\n").encode())
+        except OSError:
+            pass
+
+    def handle(self):
+        import wave
+        try:
+            req = json.loads(self.rfile.readline(65536) or b"{}")
+        except ValueError:
+            return
+        if req.get("action") not in ("essai", "enregistrer", "retirer") or not req.get("nom"):
+            return self._rendre({"ok": False, "erreur": "demande invalide"})
+        cibles = machines_neurales()
+        if not cibles:
+            return self._rendre({"ok": False, "erreur": "aucune machine aux voix neurales connectée"})
+        cid, channel = cibles[0]
+        rid = uuid.uuid4().hex
+        file = queue.Queue()
+        _demandes_voix[rid] = file
+        pcm = []
+        try:
+            _envoyer(cid, channel, {"type": "personnage", "id": rid, "action": req["action"],
+                                    "nom": str(req["nom"])[:40], "description": (req.get("description") or None),
+                                    "essai": req.get("essai") or None})
+            while True:
+                msg = file.get(timeout=PERSONNAGE_DELAI_SEC)
+                if msg.get("type") == "son_fin":
+                    break
+                pcm.append(base64.b64decode(msg.get("pcm") or ""))
+        except queue.Empty:
+            return self._rendre({"ok": False, "erreur": "la machine n'a pas répondu"})
+        finally:
+            _demandes_voix.pop(rid, None)
+        r = {"ok": bool(msg.get("ok")), "erreur": msg.get("erreur"), "essai": msg.get("essai")}
+        if r["ok"] and pcm:
+            chemin = "/tmp/personnage-%s.wav" % rid
+            ancien = os.umask(0o077)
+            try:
+                with wave.open(chemin, "wb") as w:
+                    w.setnchannels(1)
+                    w.setsampwidth(2)
+                    w.setframerate(int(msg.get("taux") or 22050))
+                    w.writeframes(b"".join(pcm))
+            finally:
+                os.umask(ancien)
+            r["wav"] = chemin
+        self._rendre(r)
+
+
+def _serveur_personnage():
+    try:
+        os.remove(PERSONNAGE_SOCKET)
+    except OSError:
+        pass
+    socketserver.ThreadingUnixStreamServer.daemon_threads = True
+    server = socketserver.ThreadingUnixStreamServer(PERSONNAGE_SOCKET, _PersonnageMac)
+    os.chmod(PERSONNAGE_SOCKET, 0o600)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+
+def personnage(action, nom, description=None, essai=None, delai=PERSONNAGE_DELAI_SEC + 20):
+    """Cote console (autre processus) : demande a la veille qui tient les liaisons. Rend {ok, erreur, essai, wav}."""
+    import socket
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(delai)
+    try:
+        s.connect(PERSONNAGE_SOCKET)
+        s.sendall((json.dumps({"action": action, "nom": nom, "description": description, "essai": essai},
+                              ensure_ascii=False) + "\n").encode())
+        tampon = b""
+        while not tampon.endswith(b"\n"):
+            bloc = s.recv(65536)
+            if not bloc:
+                break
+            tampon += bloc
+        return json.loads(tampon.decode() or "{}") or {"ok": False, "erreur": "pas de réponse"}
+    except (OSError, ValueError) as exc:
+        return {"ok": False, "erreur": "veille des compagnons injoignable (%s)" % exc}
+    finally:
+        s.close()
+
+
 def _serveur_voix_mac():
     try:
         os.remove(VOIX_MAC_SOCKET)
@@ -801,6 +898,7 @@ def _ecoute_v1(etat, v2_actif):
 
 def run():
     _serveur_voix_mac()
+    _serveur_personnage()
     _serveur_tetra()
     _serveur_numerique()
     v2 = False

@@ -58,6 +58,57 @@ def dossier():
     return os.path.expanduser("~/.nearfield-bridge/voix-neurale")
 
 
+# --- personnages crees par l'utilisateur (2026-12-01) --------------------------------------------------------------
+# Decrits et nommes depuis la commande voix du Pi : un essai fait entendre la description (le modele de forge dit
+# PRESENTATION), on ajuste, puis on enregistre : le son de l'essai devient la reference de la voix (ce qu'on a entendu
+# est ce qu'on garde). Ils rejoignent les voix annoncees au Pi ("Neurale <nom>"), comme celles de VOIX.
+PERSONNAGES = "personnages.json"
+MAX_NOM, MAX_DESCRIPTION, MAX_PERSONNAGES = 40, 600, 40
+PRESENTATION = "Bonjour, je m'appelle {nom}. " + REFERENCE
+FORGE_INACTIF_S = 600       # le modele de forge reste charge 10 min entre deux essais
+
+
+def nom_valide(nom):
+    """Un nom de personnage : lettres, espaces, tirets, apostrophes ; 1 a MAX_NOM caracteres."""
+    nom = " ".join((nom or "").split())
+    if not nom or len(nom) > MAX_NOM or not all(c.isalpha() or c in " -'’" for c in nom):
+        return None
+    return nom
+
+
+def ident_de_nom(nom):
+    """"Hélène" -> "helene" (identifiant du catalogue)."""
+    import unicodedata
+    a = unicodedata.normalize("NFKD", nom).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "-", a).strip("-") or None
+
+
+def personnages(d=None):
+    """{identifiant: {nom, description, texte}} des personnages enregistres."""
+    try:
+        with open(os.path.join(d or dossier(), PERSONNAGES), encoding="utf-8") as f:
+            p = json.load(f)
+        return {k: v for k, v in p.items() if isinstance(v, dict) and v.get("nom") and v.get("description")}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def catalogue(d=None):
+    """identifiant -> (nom dit, description) : les voix livrees puis les personnages de l'utilisateur."""
+    c = dict(VOIX)
+    for i, p in personnages(d).items():
+        if i not in VOIX:
+            c[i] = (p["nom"], p["description"])
+    return c
+
+
+def _ecrire_personnages(d, p):
+    tmp = os.path.join(d, PERSONNAGES + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(p, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, os.path.join(d, PERSONNAGES))
+
+
 def _python(d=None):
     return os.path.join(d or dossier(), "env", "bin", "python")
 
@@ -102,15 +153,15 @@ def etat(d=None):
 
 def noms(d=None):
     """Noms annonces au Pi avec les voix du Mac ("Neurale Camille"...), si le moteur est pret."""
-    return [PREFIXE + nom for nom, _ in VOIX.values()] if etat(d)["pret"] else []
+    return [PREFIXE + nom for nom, _ in catalogue(d).values()] if etat(d)["pret"] else []
 
 
-def identifiant(nom_annonce):
+def identifiant(nom_annonce, d=None):
     """"Neurale Camille" -> "camille", ou None."""
     if not (nom_annonce or "").startswith(PREFIXE):
         return None
     nom = nom_annonce[len(PREFIXE):]
-    return next((i for i, (n, _) in VOIX.items() if n == nom), None)
+    return next((i for i, (n, _) in catalogue(d).items() if n == nom), None)
 
 
 def decouper(texte, mini=MORCEAU_MIN, maxi=MORCEAU_MAX):
@@ -245,7 +296,7 @@ class Client:
 
     def dire(self, texte, voix, taux=TAUX, delai=120):
         """Chemin d'un WAV (16 bits, mono, taux Hz) de ce texte, a effacer apres lecture ; ou Indisponible."""
-        if voix not in VOIX:
+        if voix not in catalogue(self.d):
             raise Indisponible("voix inconnue : %s" % voix)
         demande = {"texte": texte[:MAX_TEXTE], "voix": voix, "taux": taux}
         for essai in (0, 1):
@@ -253,6 +304,18 @@ class Client:
                 return self._demander(demande, delai)["wav"]
             except (OSError, ValueError):
                 if essai:
+                    raise Indisponible("service de voix injoignable")
+                self._lancer_service()
+
+    def personnage(self, action, nom, description=None, essai=None, taux=TAUX, delai=300):
+        """essai -> {wav, essai} ; enregistrer -> {voix} ; retirer -> {voix}. Indisponible avec la raison sinon."""
+        demande = {"personnage": {"action": action, "nom": nom, "description": description, "essai": essai},
+                   "taux": taux}
+        for tentative in (0, 1):
+            try:
+                return self._demander(demande, delai)
+            except (OSError, ValueError):
+                if tentative:
                     raise Indisponible("service de voix injoignable")
                 self._lancer_service()
 
@@ -268,6 +331,7 @@ class Service:
     def __init__(self, d):
         self.d = d
         self.base = None
+        self.forge, self.forge_t = None, 0.0
         self.dernier = time.time()
         os.makedirs(os.path.join(d, "voix"), mode=0o700, exist_ok=True)
         os.makedirs(os.path.join(d, "sorties"), mode=0o700, exist_ok=True)
@@ -286,18 +350,32 @@ class Service:
             a = np.interp(np.linspace(0, len(a) - 1, n), np.arange(len(a)), a).astype(np.float32)
         sf.write(chemin, a, taux, subtype="PCM_16")
 
+    def _modele_forge(self):
+        if self.forge is None:
+            from mlx_audio.tts.utils import load_model
+            self.forge = load_model(MODELE_FORGE)
+        self.forge_t = time.time()
+        return self.forge
+
+    def _liberer_forge(self, force=False):
+        if self.forge is not None and (force or time.time() - self.forge_t > FORGE_INACTIF_S):
+            import mlx.core as mx
+            self.forge = None
+            mx.clear_cache()
+
+    def _texte_reference(self, voix):
+        p = personnages(self.d).get(voix)
+        return (p.get("texte") or REFERENCE) if p and voix not in VOIX else REFERENCE
+
     def forger(self, voix):
         ref = os.path.join(self.d, "voix", voix + ".wav")
         if os.path.exists(ref):
             return ref
-        import mlx.core as mx
-        from mlx_audio.tts.utils import load_model
-        m = load_model(MODELE_FORGE)
-        self._ecrire(ref + ".tmp.wav", self._audio(m.generate_voice_design(text=REFERENCE, language="French",
-                                                                         instruct=VOIX[voix][1])))
+        description = catalogue(self.d)[voix][1]
+        self._ecrire(ref + ".tmp.wav", self._audio(self._modele_forge().generate_voice_design(
+            text=self._texte_reference(voix), language="French", instruct=description)))
         os.replace(ref + ".tmp.wav", ref)
-        del m
-        mx.clear_cache()
+        self._liberer_forge(force=self.base is None)
         return ref
 
     def dire(self, texte, voix, taux=TAUX):
@@ -307,15 +385,91 @@ class Service:
             self.base = load_model(MODELE_BASE)
         sortie = os.path.join(self.d, "sorties", uuid.uuid4().hex + ".wav")
         t = time.time()
-        a = self._audio(self.base.generate(text=texte, ref_audio=ref, ref_text=REFERENCE, lang_code="fr"))
+        a = self._audio(self.base.generate(text=texte, ref_audio=ref, ref_text=self._texte_reference(voix),
+                                           lang_code="fr"))
         self._ecrire(sortie, a, taux)
         return {"wav": sortie, "secondes": round(len(a) / TAUX, 2), "calcul": round(time.time() - t, 2)}
+
+    def essai(self, nom, description, taux=TAUX):
+        """La description dite par le modele de forge : un son a ecouter, garde (essais/) pour l'enregistrement."""
+        rep = os.path.join(self.d, "essais")
+        os.makedirs(rep, mode=0o700, exist_ok=True)
+        cle = uuid.uuid4().hex[:16]
+        texte = PRESENTATION.format(nom=nom)
+        a = self._audio(self._modele_forge().generate_voice_design(text=texte, language="French",
+                                                                  instruct=description))
+        self._ecrire(os.path.join(rep, cle + ".wav"), a)
+        with open(os.path.join(rep, cle + ".json"), "w", encoding="utf-8") as f:
+            json.dump({"nom": nom, "description": description, "texte": texte}, f, ensure_ascii=False)
+        sortie = os.path.join(self.d, "sorties", uuid.uuid4().hex + ".wav")
+        self._ecrire(sortie, a, taux)
+        return {"wav": sortie, "essai": cle, "secondes": round(len(a) / TAUX, 2)}
+
+    def enregistrer(self, nom, description, essai=None):
+        ident = ident_de_nom(nom)
+        if not ident or ident in VOIX:
+            return {"erreur": "ce nom est déjà celui d'une voix livrée"}
+        tous = personnages(self.d)
+        if ident not in tous and len(tous) >= MAX_PERSONNAGES:
+            return {"erreur": "trop de personnages (%d au plus)" % MAX_PERSONNAGES}
+        texte = PRESENTATION.format(nom=nom)
+        ref = os.path.join(self.d, "voix", ident + ".wav")
+        source = os.path.join(self.d, "essais", "%s.wav" % essai) if essai and re.fullmatch(r"[0-9a-f]{16}", essai) \
+            else None
+        fiche = None
+        if source and os.path.exists(source):
+            try:
+                with open(source[:-4] + ".json", encoding="utf-8") as f:
+                    fiche = json.load(f)
+            except (OSError, ValueError):
+                fiche = None
+        if fiche and fiche.get("description") == description:
+            os.replace(source, ref)                       # la voix entendue est celle qu'on garde
+            texte = fiche.get("texte") or texte
+        else:
+            self._ecrire(ref + ".tmp.wav", self._audio(self._modele_forge().generate_voice_design(
+                text=texte, language="French", instruct=description)))
+            os.replace(ref + ".tmp.wav", ref)
+        tous[ident] = {"nom": nom, "description": description, "texte": texte, "date": time.strftime("%Y-%m-%d")}
+        _ecrire_personnages(self.d, tous)
+        return {"wav": "-", "voix": PREFIXE + nom}
+
+    def retirer(self, nom):
+        ident = ident_de_nom(nom)
+        tous = personnages(self.d)
+        if ident not in tous:
+            return {"erreur": "personnage inconnu"}
+        del tous[ident]
+        _ecrire_personnages(self.d, tous)
+        try:
+            os.remove(os.path.join(self.d, "voix", ident + ".wav"))
+        except OSError:
+            pass
+        return {"wav": "-", "voix": PREFIXE + nom}
 
     def traiter(self, d):
         if d.get("ping"):
             return {"wav": "-"}
-        texte, voix, taux = d.get("texte"), d.get("voix"), d.get("taux", TAUX)
-        if not (isinstance(texte, str) and 0 < len(texte) <= MAX_TEXTE and voix in VOIX and taux in TAUX_PERMIS):
+        taux = d.get("taux", TAUX)
+        if taux not in TAUX_PERMIS:
+            return {"erreur": "demande refusée"}
+        p = d.get("personnage")
+        if isinstance(p, dict):
+            nom, description = nom_valide(p.get("nom")), p.get("description")
+            if not nom:
+                return {"erreur": "nom invalide : des lettres, %d au plus" % MAX_NOM}
+            if p.get("action") == "retirer":
+                return self.retirer(nom)
+            description = " ".join(description.split()) if isinstance(description, str) else ""
+            if not 10 <= len(description) <= MAX_DESCRIPTION:
+                return {"erreur": "description de 10 à %d caractères" % MAX_DESCRIPTION}
+            if p.get("action") == "essai":
+                return self.essai(nom, description, taux)
+            if p.get("action") == "enregistrer":
+                return self.enregistrer(nom, description, p.get("essai"))
+            return {"erreur": "demande refusée"}
+        texte, voix = d.get("texte"), d.get("voix")
+        if not (isinstance(texte, str) and 0 < len(texte) <= MAX_TEXTE and voix in catalogue(self.d)):
             return {"erreur": "demande refusée"}
         return self.dire(texte, voix, taux)
 
@@ -340,6 +494,7 @@ class Service:
         try:
             while time.time() - self.dernier < INACTIF_S:
                 self._nettoyer()
+                self._liberer_forge()
                 try:
                     c, _ = s.accept()
                 except socket.timeout:
@@ -369,14 +524,18 @@ class Service:
                 pass
 
     def _nettoyer(self):
-        """Les WAV rendus que personne n'a effaces (lecteur interrompu) : plus de 10 minutes."""
-        rep = os.path.join(self.d, "sorties")
-        for n in os.listdir(rep):
-            try:
-                if time.time() - os.path.getmtime(os.path.join(rep, n)) > 600:
-                    os.remove(os.path.join(rep, n))
-            except OSError:
-                pass
+        """Les WAV rendus que personne n'a effaces (lecteur interrompu) : plus de 10 minutes ; les essais de
+        personnages pas enregistres : plus d'un jour."""
+        for nom_rep, age in (("sorties", 600), ("essais", 86400)):
+            rep = os.path.join(self.d, nom_rep)
+            if not os.path.isdir(rep):
+                continue
+            for n in os.listdir(rep):
+                try:
+                    if time.time() - os.path.getmtime(os.path.join(rep, n)) > age:
+                        os.remove(os.path.join(rep, n))
+                except OSError:
+                    pass
 
     def mesurer(self):
         for v in VOIX:
