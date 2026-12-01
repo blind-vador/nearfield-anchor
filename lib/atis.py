@@ -67,7 +67,7 @@ def _save(data):
 
 def capture(freq_hz, seconds=CAPTURE_SEC):
     """Enregistre une boucle AM et la rend en ogg/opus (octets), ou None."""
-    from lecture_flux import arreter
+    from lecture_flux import arreter, lire
     samples = int((seconds + 0.3) * RATE)
     rtl = subprocess.Popen(["rtl_fm", "-f", str(int(freq_hz)), "-M", "am", "-s", str(RATE),
                             "-g", "40", "-E", "dc", "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -80,7 +80,7 @@ def capture(freq_hz, seconds=CAPTURE_SEC):
         written = 0
         target = samples * 2
         while time.time() < end and written < target:
-            chunk = rtl.stdout.read(65536)
+            chunk = lire(rtl.stdout, 65536, silence_s=5.0)   # dongle fige : pas d'attente sans fin
             if not chunk:
                 break
             try:

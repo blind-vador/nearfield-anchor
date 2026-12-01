@@ -15,7 +15,7 @@ FREQ_OPEN = os.path.join(RADIO_SCANER_DIR, "freq_open.mp3")
 FREQ_OVER = os.path.join(RADIO_SCANER_DIR, "freq_over.mp3")
 
 _PREFIXES = ("bande", "canal")
-_courant = {"bande": None, "appel": None, "groupe": None}
+_courant = {"bande": None, "appel": None, "groupe": None, "session": None, "dites": set()}
 
 
 def _fichiers(bande_id, appel, groupe=None):
@@ -141,12 +141,22 @@ def ouvrir(bande, modulation, label="radio_watch", jouer=True, bande_id=None, ap
     from sound_player import get_recording_session, play_sound_effect
     import audio_lock
     import sound_player
+    session = get_recording_session()
+    if session is not None and _courant.get("session") is session:
+        # Une seule cérémonie par prise (2026-12-01, signalé par l'utilisateur) : sur un
+        # canal mixte, chaque tour de la conversation (FM, puis DMR, puis FM…) rejouait
+        # shim, annonce et shim dans la même prise. On ne dit plus que la modulation,
+        # une fois, quand elle change pour une modulation pas encore dite.
+        _dire_modulation(session, modulation, jouer, label)
+        return
+    _courant["session"] = session
+    _courant["dites"] = {_cle(modulation)}
     _courant["bande"] = bande_id
     _courant["appel"] = appel
     _courant["groupe"] = groupe
     incoming, ouverture = _fichiers(bande_id, appel, groupe)
     muet = (not jouer) or audio_lock.dropped()
-    annonce = poser_ouverture(get_recording_session(), bande, modulation, bande_id, appel, groupe,
+    annonce = poser_ouverture(session, bande, modulation, bande_id, appel, groupe,
                               garder_annonce=not muet)
     if muet:
         return
@@ -172,6 +182,36 @@ def ouvrir(bande, modulation, label="radio_watch", jouer=True, bande_id=None, ap
         jeter(annonce)
 
 
+def _cle(modulation):
+    return " ".join((modulation or "").split()).strip(" .").lower()
+
+
+def _dire_modulation(session, modulation, jouer, label):
+    """Dans une prise déjà ouverte : le nom de la nouvelle modulation, sans shim,
+    une fois par modulation."""
+    cle = _cle(modulation)
+    if not cle or cle in _courant["dites"]:
+        return
+    _courant["dites"].add(cle)
+    import audio_lock
+    phrase = texte("", modulation)
+    annonce = _fichier_annonce(phrase) if phrase else None
+    if not annonce:
+        return
+    import sound_player
+    session.add_audio_file(annonce)
+    try:
+        if jouer and not audio_lock.dropped():
+            print(phrase)
+            sound_player.enregistrer_journal = False
+            try:
+                sound_player.play_sound_effect(annonce, timeout_sec=15, label=label)
+            finally:
+                sound_player.enregistrer_journal = True
+    finally:
+        jeter(annonce)
+
+
 def fermer(freq_hz=None, label="radio_watch", bande_id=None, appel=None):
     """Shim de fin. Écrit une fois, joué ensuite sans être recopié."""
     from sound_player import get_recording_session, play_sound_effect
@@ -183,6 +223,7 @@ def fermer(freq_hz=None, label="radio_watch", bande_id=None, appel=None):
         appel = _courant.get("appel")
     son = son_fin(freq_hz, bande_id, appel)
     session = get_recording_session()
+    _courant["session"], _courant["dites"] = None, set()   # la prise est finie : la suivante aura sa cérémonie
     if session is not None:
         session.add_audio_file(son)
     if audio_lock.dropped():

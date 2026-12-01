@@ -2216,7 +2216,15 @@ def stream_until_quiet(freq_hz, mode, band_label, sample_rate=22050, target=None
     # il passe devant") et n'a pas encore parle (2026-11-23) : sa priorite ne
     # bloquait que les autres decodeurs numeriques, jamais la voix FM.
     if arbitre is not None:
-        if arbitre.numerique_en_vue() or arbitre.pref_attendu():
+        # Canal ou du DMR est connu (veille DMR, canal mixte) : la FM laisse d'abord
+        # aux decodeurs le temps de se synchroniser (2026-12-01, signale par
+        # l'utilisateur : sur la meme prise, la FM s'ouvrait sur les rafales DMR pas
+        # encore decodees -- souffle et bruit de transmission -- puis le DMR en clair
+        # reprenait, et ainsi de suite).
+        dmr_connu = target == "dmr" or _canal_mixte(freq_hz) is not None
+        if dmr_connu:
+            arbitre.attendre_numerique(ATTENTE_DMR_CONNU_SEC)
+        elif arbitre.numerique_en_vue() or arbitre.pref_attendu():
             arbitre.attendre_numerique(ATTENTE_NUMERIQUE_SEC)
         # Signal CONFIRME numerique (synchros validees sur un mode) : ce n'est
         # pas de la voix FM, meme si aucune voix n'a ete decodee -- relais DMR
@@ -2228,7 +2236,10 @@ def stream_until_quiet(freq_hz, mode, band_label, sample_rate=22050, target=None
         # emis au meme instant : une vraie voix FM (aucune synchro numerique a
         # cet instant) continue donc de s'ouvrir normalement.
         numerique = (arbitre.numerique_gagne()
-                     or any(_dsdfme_validated(s) for s in arbitre.stats.values()))
+                     or any(_dsdfme_validated(s) for s in arbitre.stats.values())
+                     # Canal DMR connu : des synchros propres suffisent. DMR et FM n'y sont
+                     # jamais emis au meme instant ; ce que la FM entend alors est le DMR.
+                     or (dmr_connu and arbitre.numerique_en_vue()))
         if numerique or not arbitre.prendre("analogique"):
             if arbitre.numerique_gagne():
                 print(f"[radio_watch] {mhz:.4f} MHz : voix numerique ({arbitre.protocole}), la FM ne s'ouvre pas")
@@ -2500,6 +2511,7 @@ def stream_until_quiet(freq_hz, mode, band_label, sample_rate=22050, target=None
 
 MESSAGES_DITS_MAX = 3
 PRELISTEN_MAX_SEC = 6.0   # pre-ecoute silencieuse au plus ; voix reconnue = ouverture aussitot
+ATTENTE_DMR_CONNU_SEC = 3.0   # canal DMR connu : temps laisse aux decodeurs avant que la FM s'ouvre
 ATTENTE_NUMERIQUE_SEC = 2.0  # prise unique : synchros vues, la voix FM attend que le numerique se confirme
 
 

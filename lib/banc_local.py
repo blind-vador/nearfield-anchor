@@ -12,6 +12,7 @@ import time
 TAUX = 256_000
 BLOC = 65_536
 SILENCE_FIN_SEC = 3.0
+DONGLE_MUET_SEC = 5.0   # plus aucun echantillon du dongle pendant ce temps : on arrete
 
 
 def ecouter(freq_hz, gain, sonde_sec, max_sec):
@@ -24,13 +25,21 @@ def ecouter(freq_hz, gain, sonde_sec, max_sec):
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     except OSError as exc:
         return {"ok": False, "erreur": f"rtl_sdr : {exc!r}", "_tmp": tmp}
+    from lecture_flux import arreter, lire
     banc = banc_demod.Banc(TAUX, -(TAUX // 4))
     debut = dernier = time.time()
+    recu, muet = 0, False
     try:
         while True:
-            octets = proc.stdout.read(BLOC)
+            # Lecture bornee (2026-12-01) : un read() ordinaire attendait le dongle
+            # pour toujours. Le 29/11 a 9 h 20, la cle s'est figee pendant une
+            # ecoute aviation : rtl_sdr ouvert, rien ne venait, et toute la veille
+            # radio est restee muette deux jours sans le dire.
+            octets = lire(proc.stdout, BLOC, silence_s=DONGLE_MUET_SEC)
             if not octets:
+                muet = proc.poll() is None
                 break
+            recu += len(octets)
             banc.ajouter(octets)
             maintenant = time.time()
             if banc.actif:
@@ -40,14 +49,19 @@ def ecouter(freq_hz, gain, sonde_sec, max_sec):
             if maintenant - debut >= sonde_sec and maintenant - dernier >= SILENCE_FIN_SEC:
                 break
     finally:
-        proc.terminate()
+        arreter(proc, "rtl_sdr (banc du Pi)")
+    if muet:
+        # Le dongle ne rend plus rien alors que rtl_sdr tourne : figé. Plus rien ne
+        # le tient ouvert, on peut le reinitialiser (lib/dongle_fige.py).
         try:
-            proc.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+            import dongle_fige
+            dongle_fige.signaler("rtl_sdr", f"banc du Pi : plus d'echantillons apres {recu} octets",
+                                 sur=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[banc_local] dongle fige : {exc!r}")
     sons = banc.ecrire(tmp)
     if not sons:
-        return {"ok": False, "erreur": "aucun IQ recu du dongle", "_tmp": tmp}
+        return {"ok": False, "erreur": "aucun IQ recu du dongle" + (" (dongle muet)" if muet else ""), "_tmp": tmp}
     mods, raison, mesures, tranches = banc.preuve()
     flux = os.path.join(tmp, "flux.wav")
     return {"ok": True, "machine": "le Pi", "banc": sons, "flux_wav": flux if banc.ecrire_flux(flux) else None,
