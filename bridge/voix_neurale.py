@@ -171,6 +171,21 @@ class Indisponible(Exception):
     pass
 
 
+def service_vivant(d=None):
+    """Vrai si un service tient son verrou de vie (il peut etre occupe a calculer et ne pas repondre)."""
+    import fcntl
+    try:
+        with open(os.path.join(d or dossier(), "service.vivant"), "a") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return True
+            fcntl.flock(f, fcntl.LOCK_UN)
+            return False
+    except OSError:
+        return False
+
+
 class Client:
     def __init__(self, d=None):
         self.d = d or dossier()
@@ -202,11 +217,16 @@ class Client:
             raise Indisponible("voix neurale pas prête")
         with open(os.path.join(self.d, "service.verrou"), "w") as verrou:
             fcntl.flock(verrou, fcntl.LOCK_EX)
-            try:
-                self._demander({"ping": True}, 5)
-                return                                  # lance par un autre entre-temps
-            except (OSError, ValueError, Indisponible):
-                pass
+            if service_vivant(self.d):
+                # Un service tourne deja : occupe a calculer une phrase, il ne repond pas au ping. En lancer un
+                # autre lui prenait sa prise (dix services charges en meme temps le 01/12) : on attend sa prise.
+                fin = time.time() + 120
+                while time.time() < fin and service_vivant(self.d):
+                    if os.path.exists(self.prise):
+                        return
+                    time.sleep(0.5)
+                if service_vivant(self.d):
+                    raise Indisponible("le service de voix ne répond pas")
             env = dict(os.environ, HF_HOME=os.path.join(self.d, "hf"), HF_HUB_OFFLINE="1",
                        TRANSFORMERS_VERBOSITY="error")
             with open(os.path.join(self.d, "service.log"), "ab") as journal:
@@ -300,6 +320,12 @@ class Service:
         return self.dire(texte, voix, taux)
 
     def servir(self):
+        import fcntl
+        verrou = open(os.path.join(self.d, "service.vivant"), "w")
+        try:
+            fcntl.flock(verrou, fcntl.LOCK_EX | fcntl.LOCK_NB)     # tenu tant que ce service vit
+        except OSError:
+            return                                                  # un autre service tourne deja
         prise = os.path.join(self.d, "service.sock")
         try:
             os.remove(prise)

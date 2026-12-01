@@ -354,6 +354,7 @@ SAY_CHUNK = 36000          # octets PCM par message (ligne < MAX_LINE une fois e
 # phrase envoyee prolonge de sa duree, plus la latence du Pi.
 DIFFUSION = os.path.join(os.path.dirname(os.path.abspath(__file__)), "diffusion.json")
 DIFFUSION_LATENCE_S = 0.6
+DIFFUSION_RETARD_MAX_S = 15     # file de phrases deja annoncees, au plus
 SAY_WPM = 185              # debit "+0%" en mots par minute
 SAY_LOCALES = ("fr_",)
 _mac_voices = {"t": 0, "liste": []}
@@ -399,7 +400,11 @@ def noter_diffusion(secondes, chemin=None):
                 avant = float(json.load(f).get("jusqu_a") or 0)
         except (OSError, ValueError, TypeError, AttributeError):
             avant = 0.0
-        jusqu_a = max(avant, time.time() + DIFFUSION_LATENCE_S) + max(0.0, secondes)
+        # Borne : une phrase calculee d'avance pour le cache du Pi (voix_preparer) n'est pas jouee tout de suite ;
+        # sans borne, ces phrases s'additionnaient (une heure d'avance le 01/12 : les logiciels du Mac se taisaient).
+        maintenant = time.time() + DIFFUSION_LATENCE_S
+        jusqu_a = min(max(avant, maintenant) + max(0.0, secondes),
+                      maintenant + max(0.0, secondes) + DIFFUSION_RETARD_MAX_S)
         tmp = chemin + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"jusqu_a": jusqu_a}, f)

@@ -26,6 +26,29 @@ class Diffusion(unittest.TestCase):
             deux = json.load(f)["jusqu_a"]
         self.assertAlmostEqual(deux, un + 3.0, places=3)
 
+    def test_borne(self):
+        """Des phrases preparees d'avance pour le cache ne s'additionnent pas sans fin (une heure d'avance le 01/12)."""
+        chemin = os.path.join(tempfile.mkdtemp(), "diffusion.json")
+        for _ in range(200):
+            pont.noter_diffusion(5.0, chemin)
+        with open(chemin) as f:
+            fin = json.load(f)["jusqu_a"]
+        self.assertLessEqual(fin, time.time() + pont.DIFFUSION_LATENCE_S + 5.0 + pont.DIFFUSION_RETARD_MAX_S + 1)
+
+    def test_service_de_voix_unique(self):
+        """Un service occupe (verrou de vie tenu) n'est pas double par un second."""
+        import fcntl
+        import voix_neurale
+        d = tempfile.mkdtemp()
+        self.assertFalse(voix_neurale.service_vivant(d))
+        with open(os.path.join(d, "service.vivant"), "w") as v:
+            fcntl.flock(v, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            import subprocess
+            code = ("import sys; sys.path.insert(0, %r); import voix_neurale; "
+                    "print(voix_neurale.service_vivant(%r))" % (os.path.join(ICI, "..", "bridge"), d))
+            sortie = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True).stdout.strip()
+            self.assertEqual(sortie, "True")
+
     def test_chemin_impossible(self):
         pont.noter_diffusion(1.0, "/nexiste/pas/diffusion.json")   # jamais d'erreur pour la voix
 
