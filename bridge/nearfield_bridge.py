@@ -349,6 +349,11 @@ def _tickets_boucle():
 SAY = "/usr/bin/say"
 SAY_RATE = 22050
 SAY_CHUNK = 36000          # octets PCM par message (ligne < MAX_LINE une fois en base64)
+# Jusqu'a quand une voix de cette machine se fait entendre sur le Pi (2026-12-01) : les logiciels de la machine qui
+# parlent eux-memes (voix locale) attendent la fin au lieu de parler par-dessus. Donnee locale, estimee : chaque
+# phrase envoyee prolonge de sa duree, plus la latence du Pi.
+DIFFUSION = os.path.join(os.path.dirname(os.path.abspath(__file__)), "diffusion.json")
+DIFFUSION_LATENCE_S = 0.6
 SAY_WPM = 185              # debit "+0%" en mots par minute
 SAY_LOCALES = ("fr_",)
 _mac_voices = {"t": 0, "liste": []}
@@ -385,6 +390,31 @@ def _say_rate(debit):
     return str(int(SAY_WPM * max(0.3, 1 + pct / 100)))
 
 
+def noter_diffusion(secondes, chemin=None):
+    """Une phrase de `secondes` part se faire entendre sur le Pi : diffusion.json {"jusqu_a"} prolonge."""
+    chemin = chemin or DIFFUSION
+    try:
+        try:
+            with open(chemin, encoding="utf-8") as f:
+                avant = float(json.load(f).get("jusqu_a") or 0)
+        except (OSError, ValueError, TypeError, AttributeError):
+            avant = 0.0
+        jusqu_a = max(avant, time.time() + DIFFUSION_LATENCE_S) + max(0.0, secondes)
+        tmp = chemin + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"jusqu_a": jusqu_a}, f)
+        os.replace(tmp, chemin)
+    except OSError:
+        pass
+
+
+def _duree_wav(w):
+    try:
+        return w.getnframes() / float(w.getframerate() or 1)
+    except Exception:
+        return 0.0
+
+
 def say_to_pi(link, msg):
     import base64
     import tempfile
@@ -412,6 +442,7 @@ def say_to_pi(link, msg):
         with wave.open(wav) as w:
             if w.getnchannels() != 1 or w.getsampwidth() != 2:
                 raise ValueError("format inattendu")
+            noter_diffusion(_duree_wav(w))
             n = 0
             while True:
                 data = w.readframes(SAY_CHUNK // 2)
@@ -442,6 +473,7 @@ def neurale_to_pi(link, req, voix, text):
                 with wave.open(wav) as w:
                     if w.getnchannels() != 1 or w.getsampwidth() != 2 or w.getframerate() != SAY_RATE:
                         raise ValueError("format inattendu")
+                    noter_diffusion(_duree_wav(w))
                     while True:
                         data = w.readframes(SAY_CHUNK // 2)
                         if not data:
