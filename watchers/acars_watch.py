@@ -217,11 +217,8 @@ def scan_window(dwell_sec=30):
             if _process_message(msg):
                 announced_any = True
     finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        from lecture_flux import arreter
+        arreter(proc, "acarsdec", delai_s=8)
         sock.close()
 
     return announced_any

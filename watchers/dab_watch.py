@@ -65,12 +65,8 @@ def _start(channel):
 
 
 def _stop(proc):
-    if proc.poll() is None:
-        proc.terminate()
-    try:
-        proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        proc.kill()
+    from lecture_flux import arreter
+    arreter(proc, "welle-cli", delai_s=8)
 
 
 def _mux():

@@ -65,12 +65,8 @@ def scan_window(dwell_sec=30):
         except (OSError, ValueError):
             aircraft = []
     finally:
-        if proc.poll() is None:
-            proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        from lecture_flux import arreter
+        arreter(proc, "dump1090")
         stop.set()
         shutil.rmtree(json_dir, ignore_errors=True)
     now = time.time()

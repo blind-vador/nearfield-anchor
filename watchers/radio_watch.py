@@ -34,6 +34,7 @@ import decodeurs
 import dmr_filtres
 import annonce_morceaux as morceaux
 import ceremonie_radio as ceremonie
+import lecture_flux
 import restreint
 import stations
 import chaine_audio
@@ -769,7 +770,7 @@ def check_channels_relative(freqs, span_hz=25_000, margin_db=None):
         high = int(max(freqs) + span_hz)
         step = span_hz
         band = f"{low}:{high}:{step}"
-        result = subprocess.run(
+        result = lecture_flux.executer(
             ["rtl_power", "-f", band, "-i", str(SQUELCH_CHECK_INTEGRATION_SEC), "-1", tmp_path],
             capture_output=True, text=True, errors="replace", timeout=20,
         )
@@ -819,7 +820,7 @@ def sweep_band_peak_relative(low_hz, high_hz, step_hz, margin_db=None):
         fd, tmp_path = tempfile.mkstemp(suffix=".csv")
         os.close(fd)
         band = f"{low_hz}:{high_hz}:{step_hz}"
-        result = subprocess.run(
+        result = lecture_flux.executer(
             ["rtl_power", "-f", band, "-i", "1", "-1", tmp_path],
             capture_output=True, text=True, errors="replace", timeout=_delai_rtl_power(low_hz, high_hz),
         )
@@ -864,7 +865,7 @@ def sweep_band_peaks_relative(low_hz, high_hz, step_hz, margin_db=None, max_peak
         fd, tmp_path = tempfile.mkstemp(suffix=".csv")
         os.close(fd)
         band = f"{low_hz}:{high_hz}:{step_hz}"
-        result = subprocess.run(
+        result = lecture_flux.executer(
             ["rtl_power", "-f", band, "-i", "1", "-1", tmp_path],
             capture_output=True, text=True, errors="replace", timeout=_delai_rtl_power(low_hz, high_hz),
         )
@@ -1314,7 +1315,7 @@ def _dmr_search():
         fd, path = tempfile.mkstemp(suffix=".csv")
         os.close(fd)
         try:
-            run = subprocess.run(["rtl_power", "-f", f"{low}:{high}:{DMR_SEARCH_STEP_HZ}", "-i", "1", "-1", path],
+            run = lecture_flux.executer(["rtl_power", "-f", f"{low}:{high}:{DMR_SEARCH_STEP_HZ}", "-i", "1", "-1", path],
                                  capture_output=True, timeout=_delai_rtl_power(low, high) + 30)
             all_db, bins = _read_csv_bins(path) if run.returncode == 0 else ([], [])
         except Exception as exc:
@@ -2059,14 +2060,9 @@ def _open_rtl_fm(rtl_fm_cmd):
             return proc
         if attempt < RTL_FM_LOCK_ATTEMPTS:
             print(f"[radio_watch] rtl_fm: PLL non verrouille (essai {attempt}/{RTL_FM_LOCK_ATTEMPTS}), nouvelle tentative...")
-            try:
-                proc.terminate()
-                proc.wait(timeout=2)
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
+            # Personne ne lisait encore le tuyau : rtl_fm, bloque en ecriture, ne
+            # traitait pas SIGTERM et etait tue en plein transfert. arreter() vide.
+            lecture_flux.arreter(proc, "rtl_fm (essai PLL)")
     print(f"[radio_watch] rtl_fm: echec de verrouillage PLL apres {RTL_FM_LOCK_ATTEMPTS} tentatives, on continue quand meme")
     return proc
 
@@ -2653,7 +2649,7 @@ WINDOW_GRACE_SEC = 120
 # Seuls les programmes qui tiennent la cle sont arretes (jamais la voix) : le
 # reste de la chaine (sox, decodeurs, multimon-ng) se termine faute d'entree.
 DONGLE_PROGRAMS = ("rtl_sdr", "rtl_fm", "rtl_433", "rtl_airband", "dump1090", "dumpvdl2", "acarsdec", "dec406",
-                   "welle-cli", "rtl_tcp")
+                   "welle-cli", "rtl_tcp", "rtl_power")
 _window = {"nom": None, "fin": 0.0}
 
 
@@ -2693,11 +2689,25 @@ def _window_watchdog():
         stuck = [pid for pid in _descendants(os.getpid()) if _comm(pid).startswith(DONGLE_PROGRAMS)]
         print(f"[radio_watch] fenetre {name} bloquee depuis {round(time.time() - end)} s : "
               f"arret de {len(stuck)} programme(s) radio")
+        # SIGTERM d'abord (2026-12-01) : tuer net un programme en plein transfert USB
+        # laissait la cle figee. SIGKILL seulement pour ceux qui ne sont pas partis.
         for pid in stuck:
             try:
-                os.kill(pid, signal.SIGKILL)
+                os.kill(pid, signal.SIGTERM)
             except OSError:
                 pass
+        fin_term = time.time() + 8
+        while time.time() < fin_term and any(os.path.exists(f"/proc/{pid}") and _comm(pid) for pid in stuck):
+            time.sleep(0.2)
+        for pid in stuck:
+            if os.path.exists(f"/proc/{pid}") and _comm(pid).startswith(DONGLE_PROGRAMS):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                    print(f"[radio_watch] {_comm(pid) or pid} ne s'arretait pas : tue")
+                except OSError:
+                    pass
+        if stuck:
+            lecture_flux._soupcon(f"fenetre {name}", "programme radio bloque", sur=True)
         _window["fin"] = time.time()  # nouvel essai dans WINDOW_GRACE_SEC si rien ne bouge
 
 
@@ -2954,7 +2964,7 @@ def _tetra_search():
         fd, path = tempfile.mkstemp(suffix=".csv")
         os.close(fd)
         try:
-            run = subprocess.run(["rtl_power", "-f", f"{low}:{high}:{tetra.RASTER_HZ}", "-i", "1", "-1", path],
+            run = lecture_flux.executer(["rtl_power", "-f", f"{low}:{high}:{tetra.RASTER_HZ}", "-i", "1", "-1", path],
                                  capture_output=True, timeout=180)
             all_db, bins = _read_csv_bins(path) if run.returncode == 0 else ([], [])
         except Exception as exc:

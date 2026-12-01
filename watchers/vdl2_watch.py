@@ -81,12 +81,8 @@ def scan_window(dwell_sec=30):
                     except Exception as exc:  # une annonce ratee n'arrete pas la veille
                         print(f"[vdl2_watch] annonce {plane} : {exc!r}")
     finally:
-        if proc.poll() is None:
-            proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        from lecture_flux import arreter
+        arreter(proc, "dumpvdl2", delai_s=8)
     if count:
         print(f"[vdl2_watch] {count} trame(s) VDL2 en {dwell_sec:.0f} s")
     _memory.save()

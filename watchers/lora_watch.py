@@ -97,6 +97,7 @@ def scan_window(dwell_sec=30):
     proc = subprocess.Popen(["rtl_sdr", "-f", str(profile["freq"]), "-s", str(RATE), "-g", "40", "-n", str(samples), "-"],
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     history, run, prev, saved, best = [], 0, None, 0, 0.0
+    muette = False
     try:
         lire(proc.stdout, RATE * 2 // 4)  # le premier quart de seconde (reglage du tuner) est jete
         end = time.time() + dwell_sec
@@ -105,6 +106,7 @@ def scan_window(dwell_sec=30):
             if len(raw) < sym_bytes:
                 if not raw:
                     print(f"[lora_watch] {profile['nom']} : la cle n'envoie plus rien, fenetre abandonnee")
+                    muette = True
                 break
             history = (history + [raw])[-keep:]
             i, papr = _peak(raw, ref)
@@ -120,5 +122,8 @@ def scan_window(dwell_sec=30):
                 history, run, prev = [], 0, None
     finally:
         arreter(proc, f"rtl_sdr ({profile['nom']})")
+        if muette:   # la cle est rendue : dongle_fige peut la reinitialiser (2026-12-01)
+            import lecture_flux
+            lecture_flux._soupcon(f"rtl_sdr ({profile['nom']})", "la cle n'envoie plus rien", sur=True)
     print(f"[lora_watch] {profile['nom']} : {saved} trame(s) LoRa reperee(s), pic max {best:.0f}")
     return False

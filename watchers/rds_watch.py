@@ -112,12 +112,13 @@ def _ecouter(freq, secondes):
     fin = time.time() + secondes
     while time.time() < fin and fm.poll() is None:
         time.sleep(0.2)
-    for p in (fm, rds):
-        try:
-            p.terminate()
-            p.wait(timeout=3)
-        except Exception:
-            p.kill()
+    from lecture_flux import arreter
+    arreter(fm, "rtl_fm (RDS)")   # avant redsea : sans lecteur, rtl_fm mourrait de SIGPIPE en plein transfert
+    try:
+        rds.terminate()
+        rds.wait(timeout=3)
+    except Exception:
+        rds.kill()
     fil.join(timeout=2)
     return groupes
 

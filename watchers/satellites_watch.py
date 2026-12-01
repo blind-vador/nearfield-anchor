@@ -84,11 +84,8 @@ def _fm(p, seconds, speech_detector):
                 kept.append(chunk)
                 tail -= 1
     finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        from lecture_flux import arreter
+        arreter(proc, "rtl_fm (satellites)")
     voice_sec = voice_chunks * FM_CHUNK_SEC
     if voice_sec < FM_MIN_VOICE_SEC:
         print(f"[satellites_watch] {p['nom']} : pas de voix ({voice_sec:.0f} s)")

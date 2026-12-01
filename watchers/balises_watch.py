@@ -79,12 +79,8 @@ def scan_window(dwell_sec=55):
         while time.time() < deadline and proc.poll() is None:
             time.sleep(0.5)
     finally:
-        if proc.poll() is None:
-            proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        from lecture_flux import arreter
+        arreter(proc, "dec406")
     text = "\n".join(out)
     for block in text.split("=== 406 MHz BEACON DECODE")[1:]:
         vd.archive("balises", {"sortie": block[:2000]})

@@ -49,7 +49,7 @@ AIRBAND_BIN = next(
 AIRBAND_CONFIG_DIR = "/tmp"
 AIRBAND_SAMPLE_RATE_HZ = 16000  # WAVE_RATE avec NFM=ON : PCM mono flottant 32 bits
 AIRBAND_STARTUP_WAIT_SEC = 3.0  # laisse le tuner verrouiller et le squelch calibrer son plancher de bruit avant d'ecouter
-AIRBAND_PROC_STOP_TIMEOUT_SEC = 3
+AIRBAND_PROC_STOP_TIMEOUT_SEC = 10   # rtl_airband rend la cle en quelques secondes ; tue avant, il la laissait figee
 
 SOUND_EFFECTS_DIR = RADIO_SCANER_DIR  # chemin de base centralise dans sound_paths.py (2026-08-31)
 FREQ_OPEN_SOUND = f"{SOUND_EFFECTS_DIR}/freq_open.mp3"
@@ -783,12 +783,5 @@ def scan_window(window, dwell_sec=25):
                 s.close()
             except Exception:
                 pass
-        try:
-            proc.terminate()
-            proc.wait(timeout=AIRBAND_PROC_STOP_TIMEOUT_SEC)
-        except Exception:
-            try:
-                proc.kill()
-                proc.wait(timeout=2)
-            except Exception:
-                pass
+        from lecture_flux import arreter
+        arreter(proc, "rtl_airband", delai_s=AIRBAND_PROC_STOP_TIMEOUT_SEC)

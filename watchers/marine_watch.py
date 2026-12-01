@@ -58,11 +58,8 @@ def _ecouter(freq_hz, secondes, decodeur):
     fin = time.time() + secondes
     while time.time() < fin and fm.poll() is None:
         time.sleep(0.2)
-    fm.terminate()
-    try:
-        fm.wait(timeout=3)
-    except subprocess.TimeoutExpired:
-        fm.kill()
+    from lecture_flux import arreter
+    arreter(fm, "rtl_fm (marine)")
     try:
         dec.wait(timeout=5)       # fin du flux : le decodeur finit sa derniere trame
     except subprocess.TimeoutExpired:

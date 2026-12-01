@@ -137,15 +137,10 @@ class Prise:
         return arreter
 
     def fermer(self):
-        for p in (self.proc,):
-            try:
-                p.terminate()
-                p.wait(timeout=2)
-            except Exception:
-                try:
-                    p.kill()
-                except Exception:
-                    pass
+        # Le fil _lire vide le tuyau jusqu'a la fin : rtl_fm peut finir son transfert
+        # USB. Deux secondes ne suffisaient pas avec une quinzaine de decodeurs en charge.
+        from lecture_flux import arreter
+        arreter(self.proc, "rtl_fm (prise unique)", delai_s=8)
 
 
 class _Taux:

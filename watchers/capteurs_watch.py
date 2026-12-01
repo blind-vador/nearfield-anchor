@@ -528,12 +528,8 @@ def pairing_session():
                     at, event = events.pop(0)
                     f.write(json.dumps(dict(event, _t=at), ensure_ascii=False) + "\n")
     finally:
-        if proc.poll() is None:
-            proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        from lecture_flux import arreter
+        arreter(proc, "rtl_433")
         reader.join(timeout=2)
         print("[capteurs_watch] appairage termine")
     return True
@@ -633,12 +629,8 @@ def scan_window(dwell_sec=30):
                 if _process(event, freq, tpms, at):
                     announced = True
     finally:
-        if proc.poll() is None:
-            proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        from lecture_flux import arreter
+        arreter(proc, "rtl_433")
         reader.join(timeout=2)
         while events:
             count += 1

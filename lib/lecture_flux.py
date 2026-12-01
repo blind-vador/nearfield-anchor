@@ -65,4 +65,44 @@ def arreter(proc, nom="programme radio", delai_s=5.0):
         proc.kill()
         proc.wait()
         print(f"[lecture_flux] {nom} ne s'arretait pas : tue (la cle sera reinitialisee)")
+        _soupcon(nom, "tue en plein transfert")
         return False
+
+
+def _soupcon(nom, detail, sur=False):
+    """Un programme du dongle tue, ou qui n'a plus rien rendu : dongle_fige juge
+    (2026-12-01 : ces indices restaient dans le journal, seul rtl_433 declenchait la
+    reinitialisation, dix minutes plus tard)."""
+    try:
+        import dongle_fige
+        dongle_fige.signaler(nom.split()[0], f"{nom} : {detail}", sur=sur)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[lecture_flux] dongle fige : {exc!r}")
+
+
+def executer(cmd, timeout, nom=None, **kwargs):
+    """subprocess.run pour un programme du dongle (rtl_power...) : au-dela du delai,
+    arret propre (SIGTERM, le temps de rendre la cle) au lieu du SIGKILL immediat de
+    subprocess.run, et le dongle est signale (un balayage -1 qui ne finit pas, c'est
+    une cle qui ne rend plus rien). Leve TimeoutExpired comme subprocess.run."""
+    import subprocess
+    nom = nom or cmd[0]
+    kwargs.setdefault("stdout", subprocess.PIPE)
+    kwargs.setdefault("stderr", subprocess.PIPE)
+    capture = kwargs.pop("capture_output", False)
+    if capture:
+        kwargs["stdout"] = kwargs["stderr"] = subprocess.PIPE
+    with subprocess.Popen(cmd, **kwargs) as proc:
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            try:
+                proc.communicate(timeout=8)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
+                print(f"[lecture_flux] {nom} ne s'arretait pas : tue")
+            _soupcon(nom, f"bloque au-dela de {timeout} s", sur=True)
+            raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
