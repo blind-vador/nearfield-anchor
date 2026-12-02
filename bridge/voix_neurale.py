@@ -191,7 +191,7 @@ def decouper(texte, mini=MORCEAU_MIN, maxi=MORCEAU_MAX):
     return morceaux
 
 
-def installer(dire=print, d=None):
+def installer(etape=print, d=None):
     """Environnement dedie (uv, Python 3.12), mlx-audio, modeles, voix forgees, mesure. Rend etat()."""
     import shutil
     d = d or dossier()
@@ -201,16 +201,16 @@ def installer(dire=print, d=None):
     uv = shutil.which("uv") or os.path.expanduser("~/.local/bin/uv")
     env = dict(os.environ, HF_HOME=os.path.join(d, "hf"))
     if not os.path.exists(_python(d)):
-        dire("environnement Python 3.12 de la voix neurale")
+        etape("environnement Python 3.12 de la voix neurale")
         subprocess.run([uv, "venv", "-q", "--python", "3.12", os.path.join(d, "env")], check=True)
     if subprocess.run([_python(d), "-c", "import mlx_audio, soundfile"], capture_output=True).returncode:
-        dire("bibliotheque mlx-audio")
+        etape("bibliotheque mlx-audio")
         subprocess.run([uv, "pip", "install", "-q", "--python", _python(d), PAQUET, "soundfile"], check=True)
     if not (_modele_present(d, MODELE_BASE) and _modele_present(d, MODELE_FORGE)):
-        dire("modeles Qwen3-TTS (environ 3 Go)")
+        etape("modeles Qwen3-TTS (environ 3 Go)")
         code = "from huggingface_hub import snapshot_download as s\nfor m in %r: s(m)\n" % ([MODELE_BASE, MODELE_FORGE],)
         subprocess.run([_python(d), "-c", code], check=True, env=env)
-    dire("voix forgees et mesure de la vitesse")
+    etape("voix forgees et mesure de la vitesse")
     subprocess.run([_python(d), os.path.abspath(__file__), "--mesurer"], check=True,
                    env=dict(env, HF_HUB_OFFLINE="1", TRANSFORMERS_VERBOSITY="error"))
     return etat(d)
@@ -294,7 +294,7 @@ class Client:
                 time.sleep(0.5)
         raise Indisponible("le service de voix ne démarre pas")
 
-    def dire(self, texte, voix, taux=TAUX, delai=120):
+    def synthetiser(self, texte, voix, taux=TAUX, delai=120):
         """Chemin d'un WAV (16 bits, mono, taux Hz) de ce texte, a effacer apres lecture ; ou Indisponible."""
         if voix not in catalogue(self.d):
             raise Indisponible("voix inconnue : %s" % voix)
@@ -322,7 +322,7 @@ class Client:
     def morceaux(self, texte, voix, taux=TAUX):
         """WAV successifs du texte decoupe (decouper()) : le premier arrive vite, la suite pendant qu'on l'ecoute."""
         for m in decouper(texte):
-            yield self.dire(m, voix, taux)
+            yield self.synthetiser(m, voix, taux)
 
 
 # --- service (Python de l'environnement dedie) ---------------------------------------------------------------
@@ -378,7 +378,7 @@ class Service:
         self._liberer_forge(force=self.base is None)
         return ref
 
-    def dire(self, texte, voix, taux=TAUX):
+    def synthetiser(self, texte, voix, taux=TAUX):
         ref = self.forger(voix)
         if self.base is None:
             from mlx_audio.tts.utils import load_model
@@ -471,7 +471,7 @@ class Service:
         texte, voix = d.get("texte"), d.get("voix")
         if not (isinstance(texte, str) and 0 < len(texte) <= MAX_TEXTE and voix in catalogue(self.d)):
             return {"erreur": "demande refusée"}
-        return self.dire(texte, voix, taux)
+        return self.synthetiser(texte, voix, taux)
 
     def servir(self):
         import fcntl
@@ -540,8 +540,8 @@ class Service:
     def mesurer(self):
         for v in VOIX:
             self.forger(v)
-        self.dire("Maintenant la fonction qui vérifie le pseudo, pour refuser les espaces en tête.", "victor")
-        r = self.dire("Voyons ce que m'envoie le Mac : trois fichiers, et les tests passent. C'est propre.", "victor")
+        self.synthetiser("Maintenant la fonction qui vérifie le pseudo, pour refuser les espaces en tête.", "victor")
+        r = self.synthetiser("Voyons ce que m'envoie le Mac : trois fichiers, et les tests passent. C'est propre.", "victor")
         os.remove(r["wav"])
         rtf = round(r["calcul"] / max(r["secondes"], 0.1), 2)
         with open(os.path.join(self.d, "mesure.json"), "w", encoding="utf-8") as f:

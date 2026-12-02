@@ -37,7 +37,7 @@ class Catalogue(unittest.TestCase):
 
     def test_service_refuse_hors_catalogue(self):
         s = voix_neurale.Service(tempfile.mkdtemp())
-        s.dire = lambda *a: {"wav": "ok"}
+        s.synthetiser = lambda *a: {"wav": "ok"}
         self.assertEqual(s.traiter({"texte": "Bonjour.", "voix": "camille"}), {"wav": "ok"})
         for d in ({"texte": "", "voix": "camille"}, {"texte": "x" * 601, "voix": "camille"},
                   {"texte": "x", "voix": "../camille"}, {"texte": "x", "voix": "camille", "taux": 8000},
