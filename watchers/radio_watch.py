@@ -4227,6 +4227,9 @@ def _presenter_distant(freq, mode, band_label, target, level_db, log_session, re
     return False
 
 
+BANC_PI_MAX_C = 68.0   # sans compagne, au-dela le Pi ne fait plus le banc lui-meme
+
+
 def _demod_deleguee(freq, mode, band_label, target, level_db, log_session, banc=False):
     """Intermediaire local/distant. Si le Pi doit deleguer (offload thermique)
     ET qu'une compagne "numerique" est libre : sert rtl_tcp, fait demoduler la
@@ -4246,6 +4249,19 @@ def _demod_deleguee(freq, mode, band_label, target, level_db, log_session, banc=
     if not plan.get("deleguer") and not banc:   # le banc delegue meme Pi froid : c'est l'option la plus fiable
         return None
     if banc and not _banc_disponible():
+        # Pi chaud et pas de compagne (2026-12-02) : pas de banc local. Rapproche
+        # de chaque serie de gels de la cle : le 29/11 (85 bancs sur le Pi, Mac
+        # absent) et le 02/12 (93 bancs, Mac reste sur l'ecran FileVault apres son
+        # redemarrage programme de 3 h) -- sept rtl_power figes en une nuit, Pi a
+        # 70-74 C et bride, alarme "veille plantee". Le chemin local simple
+        # reprend l'ecoute.
+        temp = plan.get("temp_c")
+        if temp is None:
+            temp = _get_cpu_temp_c()
+        if temp is not None and temp >= BANC_PI_MAX_C:
+            print(f"[radio_watch] {freq / 1e6:.4f} MHz : pas de compagne et Pi a {temp:.1f} C : "
+                  f"banc du Pi saute (la cle se fige quand il chauffe), ecoute simple")
+            return None
         import gain_ecoute
         return _banc_seul(freq, mode, band_label, target, level_db, log_session,
                           gain_ecoute.choisir(freq, NUMERIQUE_GAIN))
