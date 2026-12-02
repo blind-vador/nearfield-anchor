@@ -755,52 +755,85 @@ def _median(values):
     return _percentile(values, 50)
 
 
+GROUPE_CANAUX_ECART_HZ = 1_000_000   # canaux plus proches : un seul passage rtl_power
+GROUPE_CANAUX_MARGE_HZ = 250_000     # bruit voisin lu autour d'un groupe isole
+
+
+def _groupes_canaux(freqs, ecart_hz=GROUPE_CANAUX_ECART_HZ):
+    """Canaux tries, regroupes quand ils se suivent a moins de ecart_hz."""
+    groupes = []
+    for f in sorted(freqs):
+        if groupes and f - groupes[-1][-1] <= ecart_hz:
+            groupes[-1].append(f)
+        else:
+            groupes.append([f])
+    return groupes
+
+
 def check_channels_relative(freqs, span_hz=25_000, margin_db=None):
-    """Lit la puissance de plusieurs canaux fixes en un seul passage rtl_power,
-    calcule le plancher de bruit local (mediane de tous les canaux lus), et
-    retourne la liste des (freq, db) qui depassent plancher + marge, triee par
-    force decroissante."""
+    """Lit la puissance de canaux fixes avec rtl_power, calcule le plancher de
+    bruit local, et retourne la liste des (freq, db) qui depassent plancher +
+    marge, triee par force decroissante.
+
+    Un passage par groupe de canaux voisins (2026-12-02), plancher propre a chaque
+    groupe. Avant, un seul passage allait du plus bas au plus haut canal : pour les
+    stations probables NFM, de 36 a 770 MHz, ~370 sauts d'une seconde pour un delai
+    de 20 s. Le depassement etait ignore (ces stations n'etaient jamais lues) ;
+    depuis l'arret propre du 01/12, il passait pour une cle figee :
+    reinitialisation USB, alarme "veille plantee" en boucle."""
     if margin_db is None:
         margin_db = NOISE_MARGIN_DB
-    tmp_path = None
-    try:
-        fd, tmp_path = tempfile.mkstemp(suffix=".csv")
-        os.close(fd)
-        low = int(min(freqs) - span_hz)
-        high = int(max(freqs) + span_hz)
-        step = span_hz
-        band = f"{low}:{high}:{step}"
-        result = lecture_flux.executer(
-            ["rtl_power", "-f", band, "-i", str(SQUELCH_CHECK_INTEGRATION_SEC), "-1", tmp_path],
-            capture_output=True, text=True, errors="replace", timeout=20,
-        )
-        global _rtl_power_failure_count
-        if result.returncode != 0:
-            _rtl_power_failure_count += 1
-            _rtl_power_echec(result)
-            print(f"[radio_watch] ECHEC rtl_power (canaux fixes) rc={result.returncode}: {result.stderr.strip()[-200:]}")
-            return []
+    global _rtl_power_failure_count
+    groupes = _groupes_canaux(freqs)
+    seul = len(groupes) == 1
+    candidates = []
+    lus = False
+    for groupe in groupes:
+        tmp_path = None
+        try:
+            fd, tmp_path = tempfile.mkstemp(suffix=".csv")
+            os.close(fd)
+            if seul:   # comme avant : la plage exacte des canaux
+                low = int(min(groupe) - span_hz)
+                high = int(max(groupe) + span_hz)
+            else:      # assez de bruit voisin pour un plancher de groupe
+                low = int(min(groupe) - GROUPE_CANAUX_MARGE_HZ)
+                high = int(max(groupe) + GROUPE_CANAUX_MARGE_HZ)
+            band = f"{low}:{high}:{span_hz}"
+            result = lecture_flux.executer(
+                ["rtl_power", "-f", band, "-i", str(SQUELCH_CHECK_INTEGRATION_SEC), "-1", tmp_path],
+                capture_output=True, text=True, errors="replace", timeout=20,
+            )
+            if result.returncode != 0:
+                _rtl_power_failure_count += 1
+                _rtl_power_echec(result)
+                print(f"[radio_watch] ECHEC rtl_power (canaux fixes) rc={result.returncode}: {result.stderr.strip()[-200:]}")
+                return []
 
-        all_db, bins = _read_csv_bins(tmp_path)
-        noise_floor = _percentile(all_db, 20)
-        if noise_floor is None:
-            _rtl_power_failure_count += 1
+            all_db, bins = _read_csv_bins(tmp_path)
+            noise_floor = _percentile(all_db, 20)
+            if noise_floor is None:
+                continue
+            lus = True
+            threshold = noise_floor + margin_db
+            for target in groupe:
+                nearest_db = min(bins, key=lambda b: abs(b[0] - target))[1] if bins else None
+                if nearest_db is not None and nearest_db > threshold:
+                    candidates.append((target, nearest_db))
+        except Exception:
             return []
-        _rtl_power_failure_count = 0
-
-        threshold = noise_floor + margin_db
-        candidates = []
-        for target in freqs:
-            nearest_db = min(bins, key=lambda b: abs(b[0] - target))[1] if bins else None
-            if nearest_db is not None and nearest_db > threshold:
-                candidates.append((target, nearest_db))
-        candidates.sort(key=lambda c: c[1], reverse=True)
-        return candidates
-    except Exception:
+        finally:
+            if tmp_path:
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+    if not lus:
+        _rtl_power_failure_count += 1
         return []
-    finally:
-        if tmp_path and os.path.exists(tmp_path):
-            os.remove(tmp_path)
+    _rtl_power_failure_count = 0
+    candidates.sort(key=lambda c: c[1], reverse=True)
+    return candidates
 
 
 def _delai_rtl_power(low_hz, high_hz):
