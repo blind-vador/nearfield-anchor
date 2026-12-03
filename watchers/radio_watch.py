@@ -106,6 +106,11 @@ DEVICE_DOWN_REMINDER_EVERY = 200  # rappel periodique si ca reste indisponible l
 # thermique regulier plutot qu'un fonctionnement ininterrompu.
 SCAN_ON_DURATION_SEC = 900   # 15 min de scan actif
 SCAN_OFF_DURATION_SEC = 300  # 5 min de pause, dongle au repos
+# Boitier ventile (2026-12-03) : le Pi tient 53-55 C. Sous ce seuil, la pause
+# reguliere est sautee (elle coupait 5 min toutes les 15 min, un quart de
+# l'ecoute) ; au-dessus, elle reprend comme avant. La securite thermique
+# ci-dessous reste independante.
+PAUSE_PROGRAMMEE_TEMP_MIN_C = 65.0
 
 # Securite thermique independante du cycle regulier : verifie la
 # temperature du Pi (vcgencmd, integre) et force une pause si elle depasse
@@ -5315,6 +5320,12 @@ def main():
         # Pause reguliere programmee -- repos du dongle/antenne meme sans
         # probleme de temperature.
         if now - cycle_start >= SCAN_ON_DURATION_SEC:
+            temp_cycle = _get_cpu_temp_c()
+            if temp_cycle is not None and temp_cycle < PAUSE_PROGRAMMEE_TEMP_MIN_C:
+                print(f"[radio_watch] pause programmee sautee : Pi a {temp_cycle:.1f} C "
+                      f"(< {PAUSE_PROGRAMMEE_TEMP_MIN_C:.0f} C)")
+                cycle_start = time.time()
+                continue
             print(f"[radio_watch] pause programmee ({SCAN_OFF_DURATION_SEC}s)")
             _speak_pause(
                 dire("radio.pause_programmee_scanner_radio", v1=SCAN_OFF_DURATION_SEC // 60)
