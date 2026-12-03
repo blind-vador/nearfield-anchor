@@ -10,6 +10,11 @@ l'IA rend les frequences et modulations citees dans le message, meme mal
 formatees ; lib/frequences_ia les verifie, renforce celles qu'on connait et met
 les autres en surveillance 14 jours. Une reponse qui n'est pas du JSON reste lue
 telle quelle.
+
+2026-12-03 : E explique en texte dans tous les journaux sauf radio (alarmes,
+capteurs, meteo, satellites, plantes, transports...). Seul le journal radio
+envoie le son a l'examen du Mac. Une entree sans fiche est expliquee a partir
+de ce que la touche I en dit ; la reponse est alors gardee en memoire seulement.
 """
 import json
 import os
@@ -18,16 +23,30 @@ import re
 CHAMP = "explication_ia"
 FICHE_MAX = 6000      # caracteres de fiche envoyes : un resume horaire peut etre long
 TIMEOUT = 45
-CATEGORIES = ("messages", "donnees")
+CATEGORIES = ("alarmes", "messages", "donnees", "meteo", "capteurs", "satellites", "plantes", "transports")
+
+# Ce que contient une entree de chaque journal, pour cadrer la question.
+SUJETS = {
+    "messages": "un message numérique reçu par radio : le texte qui lui a été lu et les données brutes reçues, en clair",
+    "donnees": "des données numériques reçues par radio ou un résumé de ce trafic : le texte qui lui a été lu et les données brutes, en clair",
+    "alarmes": "une alarme du système d'écoute lui-même (scanneur, Raspberry Pi, antenne, réseau, Mac) : ce qui lui a été dit et l'état relevé. Dis aussi ce que cela change pour l'écoute et ce qu'il peut vérifier",
+    "capteurs": "un relevé d'un appareil sans fil capté par radio (thermomètre, station météo, capteur de pneu, compteur, télécommande...), avec son protocole et sa fréquence. Dis quel genre d'appareil c'est, s'il est sans doute chez un voisin, et ce que valent ses mesures",
+    "meteo": "un bilan météo bâti sur les capteurs captés par radio et d'autres sources. Commente les valeurs, leurs écarts et ce qu'elles annoncent",
+    "satellites": "un passage ou une réception de satellite. Dis quel satellite c'est, à quoi il sert et ce que montre la réception",
+    "plantes": "un relevé de capteur de plantes. Dis ce que valent les mesures pour la plante",
+    "transports": "une information de transport en commun, de trafic ou d'aéronef suivi. Dis ce qu'elle implique concrètement",
+}
+SUJET_DEFAUT = "une entrée de ce journal : le texte qui lui a été lu et les données brutes, en clair"
+_MEMOIRE = {}   # explications d'entrees sans fiche (rien a ecrire sur le disque)
 
 CONSIGNE = """Tu aides un radioamateur aveugle qui écoute ce scanneur. Son journal \
-« {journal} » contient l'entrée ci-dessous : le texte qui lui a été lu et les données brutes \
-reçues, en clair. Explique-lui en {langue} clair, comme à quelqu'un de curieux mais pas spécialiste :
-- ce qu'est ce message : quel système l'a émis, qui l'envoie d'habitude et à quoi il sert ;
-- ce qu'il veut dire : les champs déjà nommés dans la fiche, les codes et abréviations \
-documentés publiquement (label ACARS, symbole APRS, type de balise...), les nombres dont \
-l'unité est donnée ;
-- l'honnêteté avant tout : beaucoup de messages contiennent des suites de chiffres au format \
+« {journal} » contient l'entrée ci-dessous : {sujet}. Explique-lui en {langue} clair, comme à \
+quelqu'un de curieux mais pas spécialiste :
+- ce qu'est cette entrée : quel système ou appareil l'a produite, qui s'en sert d'habitude et à quoi elle sert ;
+- ce qu'elle veut dire : les champs déjà nommés dans la fiche, les codes et abréviations \
+documentés publiquement (label ACARS, symbole APRS, type de balise, modèle de capteur...), les \
+nombres dont l'unité est donnée ;
+- l'honnêteté avant tout : beaucoup d'entrées contiennent des suites de chiffres au format \
 propre à une compagnie ou à un fabricant. N'en tire jamais une position, une altitude, une \
 vitesse ou une heure si la fiche ne le dit pas ; dis seulement que ce bloc de chiffres suit un \
 format privé qu'on ne peut pas lire. Une hypothèse se dit comme telle, avec « peut-être ».
@@ -37,7 +56,7 @@ par ce qu'il désigne la première fois (par exemple « ACARS, le système de me
 avions »). Huit phrases au plus.
 
 Reponds en JSON avec deux cles. "explication" : le texte ci-dessus, pret a etre lu. \
-"frequences" : chaque frequence radio citee dans le message, meme sans unite ou mal ecrite \
+"frequences" : chaque frequence radio citee dans l'entree, meme sans unite ou mal ecrite \
 (« 145.6375 », « 1456375 » dans un champ de frequence, « QSY 25 » si le contexte rend la valeur sure), \
 sous la forme {{"mhz": nombre, "modulation": "FM, AM, BLU, DMR, D-Star, C4FM, numerique ou inconnue", \
 "role": "sortie, entree, rendez-vous, frequence de travail...", "phrase": "extrait du message", \
@@ -69,7 +88,7 @@ def question(category, path, fiche):
         texte = texte[:FICHE_MAX] + "\n[... fiche coupée]"
     import avions_info
     return CONSIGNE.format(journal=journaux.NAMES.get(category, category), langue=avions_info._langue(),
-                           nom=os.path.basename(path), fiche=texte)
+                           sujet=SUJETS.get(category, SUJET_DEFAUT), nom=os.path.basename(path), fiche=texte)
 
 
 def nettoyer(texte):
@@ -100,11 +119,17 @@ def _garder(path, explication):
             pass
 
 
-def expliquer(category, path):
-    """(texte, None) ou (None, raison) ; raison "fiche" : rien a expliquer."""
+def expliquer(category, path, connu=None):
+    """(texte, None) ou (None, raison) ; raison "fiche" : rien a expliquer.
+    connu : ce que la console sait d'une entree sans fiche (touche I)."""
     fiche = fiche_de(path)
-    if not fiche:
-        return None, "fiche"
+    sans_fiche = not fiche
+    if sans_fiche:
+        if not connu:
+            return None, "fiche"
+        if path in _MEMOIRE:
+            return _MEMOIRE[path], None
+        fiche = {"ce_qui_est_connu": connu}
     if deja(fiche):
         return fiche[CHAMP], None
     import gemini
@@ -124,7 +149,10 @@ def expliquer(category, path):
                 texte = f"{texte} {phrase}"
         except Exception as exc:
             print(f"[explication] frequences : {exc!r}")
-    _garder(path, texte)
+    if sans_fiche:
+        _MEMOIRE[path] = texte
+    else:
+        _garder(path, texte)
     return texte, None
 
 

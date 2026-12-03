@@ -10,6 +10,12 @@ l'entree est acceptee ou refusee.
   fleches haut / bas   entree precedente / suivante : sa fiche est lue
   Entree, b            ecoute le son brut (nettoyage, nom de station)
   t                    niveau de nettoyage suivant (le joue)
+  & é " ' ( ou 1 a 5   (2026-12-03) va droit au niveau de nettoyage 1 a 5 de la
+                       rangee du haut ; deja le niveau courant : le rejoue sans
+                       rien dire
+  Tab / Maj Tab        (2026-12-03) sorte de proposition suivante / precedente
+                       (nettoyages, noms de station, frequences trouvees) : va a
+                       la premiere de cette sorte
   e                    ce que l'IA a compris (nom de station)
   i                    relit la fiche
   c                    accepte (le niveau en cours pour un nettoyage)
@@ -36,6 +42,10 @@ from sound_paths import RADIO_LOG_DIR
 
 UP, DOWN, ESC = "\x1b[A", "\x1b[B", "\x1b"
 BACKSPACE = ("\x7f", "\x08")
+TAB, SHIFT_TAB = "\t", "\x1b[Z"
+# Rangee du haut, AZERTY sans majuscule ou chiffres : niveau de nettoyage direct.
+NIVEAUX = {"&": 0, "é": 1, '"': 2, "'": 3, "(": 4, "1": 0, "2": 1, "3": 2, "4": 3, "5": 4}
+GENRES = ("nettoyage", "nommage", "frequence")
 
 
 def _clip(path):
@@ -126,6 +136,42 @@ def run(line, key_source, say, out):
             player.play(clip)
         return dire("proposition.niveau_courant", index=lvl + 1, total=len(traits), nom=traits[lvl].get("niveau", ""))
 
+    def aller_niveau(k):
+        """Touches & é " ' ( / 1 a 5 : niveau k tout de suite, sans t t t."""
+        nonlocal lvl
+        traits = _traitements(items[i])
+        if not traits:
+            return dire("proposition.pas_de_traitement")
+        if k >= len(traits):
+            return dire("proposition.niveau_absent", index=k + 1,
+                        niveaux=nombre(len(traits), "niveau", "niveaux"))
+        if k in refused:
+            return dire("proposition.niveau_deja_refuse", index=k + 1)
+        deja = k == lvl
+        lvl = k
+        clip = _clip(traits[k].get("audio"))
+        if clip:
+            player.play(clip)
+        if deja:
+            return None            # deja le niveau courant : on rejoue, sans rien dire
+        return dire("proposition.niveau_courant", index=k + 1, total=len(traits), nom=traits[k].get("niveau", ""))
+
+    def changer_genre(pas):
+        """Tab / Maj Tab : premiere entree de la sorte suivante / precedente."""
+        presents = [g for g in GENRES if any(x["genre"] == g for x in items)]
+        presents += sorted({x["genre"] for x in items} - set(presents))
+        if len(presents) < 2:
+            return dire("proposition.une_seule_sorte")
+        actuel = items[i]["genre"]
+        genre = presents[(presents.index(actuel) + pas) % len(presents)]
+        n = sum(1 for x in items if x["genre"] == genre)
+        annonce = dire("proposition.sorte", sorte=dire("proposition.sorte_" + genre),
+                       propositions=nombre(n, "proposition", "propositions"))
+        out(f"[{annonce}]\n")
+        player.stop()
+        goto(next(k for k, x in enumerate(items) if x["genre"] == genre), annonce)
+        return None
+
     def retirer(verdict):
         """L'entree courante est tranchee : le verdict, puis la fiche suivante."""
         items.pop(i)
@@ -172,6 +218,11 @@ def run(line, key_source, say, out):
             elif key in ("t", "T"):
                 tour[0] += 1
                 text = advance()
+            elif key in NIVEAUX:
+                tour[0] += 1
+                text = aller_niveau(NIVEAUX[key])
+            elif key in (TAB, SHIFT_TAB):
+                text = changer_genre(1 if key == TAB else -1)
             elif key in ("i", "I"):
                 lire_fiche()
             elif key in ("e", "E"):

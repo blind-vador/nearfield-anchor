@@ -250,5 +250,51 @@ class RetourArriere(unittest.TestCase):
         self.assertIn("3 niveaux refusés", "".join(sorties))
 
 
+
+class TouchesDirectes(unittest.TestCase):
+    """2026-12-03 : & é " ' ( / 1 a 5 vont droit a un niveau de nettoyage ; Tab
+    change de sorte de proposition."""
+    def lancer(self, entrees, touches):
+        import proposition_cmd
+        joueur = mock.MagicMock()
+        sorties = []
+        with mock.patch.object(revue, "entrees", return_value=entrees), \
+                mock.patch.object(revue, "menage"), \
+                mock.patch.object(revue, "fiche", return_value=None), \
+                mock.patch.object(revue, "texte", return_value="x"), \
+                mock.patch.object(revue, "marquer_entendue"), \
+                mock.patch.object(proposition_cmd, "Player", return_value=joueur), \
+                mock.patch.object(proposition_cmd, "_clip", side_effect=lambda c: c), \
+                mock.patch.object(proposition_cmd.voix, "say_blocking"), \
+                mock.patch.object(proposition_cmd.voix, "stop"):
+            proposition_cmd.run("journal proposition", iter(touches), lambda t: None, sorties.append)
+        joues = [c.args[0] for c in joueur.play.call_args_list]
+        return [x.strip() for x in sorties if x.startswith("[")], joues
+
+    def test_niveaux_directs(self):
+        nettoyage = {"genre": "nettoyage", "id": "n1", "le": 0,
+                     "item": {"traitements": [{"niveau": "léger", "audio": "l.wav"},
+                                              {"niveau": "moyen", "audio": "m.wav"},
+                                              {"niveau": "fort", "audio": "f.wav"}]}}
+        dits, joues = self.lancer([nettoyage], ['"', '"', "é", "1", "(", "\x1b"])
+        self.assertEqual(joues, ["f.wav", "f.wav", "m.wav", "l.wav"])
+        self.assertIn("Niveau 3 sur 3, fort", dits[0])
+        self.assertIn("Niveau 2 sur 3, moyen", dits[1])          # le 2e « " » rejoue sans rien dire
+        self.assertIn("Niveau 1 sur 3, léger", dits[2])
+        self.assertIn("Pas de niveau 5", dits[3])
+
+    def test_tab_change_de_sorte(self):
+        e = [{"genre": "frequence", "id": "f1", "le": 0, "item": {}},
+             {"genre": "nommage", "id": "m1", "le": 1, "item": {}},
+             {"genre": "frequence", "id": "f2", "le": 2, "item": {}},
+             {"genre": "nettoyage", "id": "n1", "le": 3, "item": {"traitements": []}}]
+        dits, _ = self.lancer(e, ["\t", "\t", "\t", "\x1b[Z", "\x1b"])
+        # ordre fixe nettoyages, noms, frequences, en boucle (on part d'une frequence)
+        self.assertEqual(dits, ["[Nettoyages, 1 proposition.]", "[Noms de station, 1 proposition.]",
+                                "[Fréquences trouvées par l'IA, 2 propositions.]", "[Noms de station, 1 proposition.]"])
+        seul, _ = self.lancer(e[:1], ["\t", "\x1b"])
+        self.assertIn("Une seule sorte", seul[0])
+
+
 if __name__ == "__main__":
     unittest.main()

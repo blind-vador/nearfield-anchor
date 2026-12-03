@@ -69,6 +69,12 @@ assert "messages" not in apres and apres.get("radio") == 1, apres   # les autres
 assert journal.marquer_lu("messages") == journal.dire("journal.lu_rien", nom="messages")
 assert all(os.path.exists(p) for p in MSG)                           # rien n'est supprime
 
+# --- 2026-12-03 : E explique en texte dans tous les journaux sauf radio
+assert "capteurs" in em.CATEGORIES and "alarmes" in em.CATEGORIES and "radio" not in em.CATEGORIES
+qc = em.question("capteurs", "capteur_x.mp3", {"protocole": "rtl_433", "source": "Sharp SPC775"})
+assert "Sharp SPC775" in qc and "capteur" in qc and "{sujet}" not in qc
+_src = open(journal.__file__, encoding="utf-8").read()
+assert 'key in ("e", "E") and category != "radio"' in _src
 # --- la question et le nettoyage
 q = em.question("messages", MSG[0], dict(FICHE, explication_ia="vieux"))
 assert "221N1817" in q and "Boeing" in q and "vieux" not in q and "messages" in q

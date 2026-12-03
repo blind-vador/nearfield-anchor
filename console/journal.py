@@ -578,13 +578,21 @@ def run(key_source, say, out, category="radio"):
     explications = {"en_cours": set()}
 
     def expliquer(path):
-        """Touche E des journaux messages et donnees : l'IA explique le message.
-        Rend la main tout de suite ; la reponse est dite si l'on n'a pas
+        """Touche E de tous les journaux sauf radio : l'IA explique l'entree en
+        texte (2026-12-03 : plus d'envoi du son au Mac hors radio). Sans fiche
+        .json, ce que dit la touche I sert de base. Rend la main tout de suite ; la reponse est dite si l'on n'a pas
         bouge depuis (elle coupe alors la lecture du message), sinon E la
         redit aussitot."""
         import explication_messages as em
-        fiche = em.fiche_de(path)
-        if not fiche:
+        fiche = em.fiche_de(path) if path else None
+        connu = None
+        if not fiche and path:
+            connu = info_text(path)
+            if connu == dire("journal.pas_info"):
+                connu = None
+            elif path in em._MEMOIRE:
+                return em._MEMOIRE[path]
+        if not fiche and not connu:
             return dire("journal.explication_sans_fiche")
         if em.deja(fiche):
             return em.deja(fiche)
@@ -595,7 +603,7 @@ def run(key_source, say, out, category="radio"):
 
         def fil():
             try:
-                texte, raison = em.expliquer(category, path)
+                texte, raison = em.expliquer(category, path, connu)
             except Exception as exc:
                 print(f"[journal] explication : {exc!r}", file=sys.stderr)
                 texte, raison = None, None
@@ -798,11 +806,14 @@ def run(key_source, say, out, category="radio"):
                 text = _envoyer_decodeur(recs[rec_i][1], key_source)
             elif key in ("r", "R"):
                 text = propositions.renvoyer_flux(recs[rec_i][1])
-            elif key in ("e", "E") and category in ("messages", "donnees"):
+            elif key in ("e", "E") and category != "radio":
+                # Hors radio, E fait expliquer l'entree en texte par l'IA : jamais
+                # de son envoye au Mac (2026-12-03).
                 text = expliquer(recs[rec_i][1])
             elif key in ("e", "E"):
-                # Envoi a l'examen IA du Mac mini (en differe) : il reprendra le
-                # brut, tentera plusieurs nettoyages, et deposera une proposition.
+                # Journal radio seulement : envoi a l'examen IA du Mac mini (en
+                # differe) : il reprendra le brut, tentera plusieurs nettoyages,
+                # et deposera une proposition.
                 import examen
                 path = recs[rec_i][1]
                 text = dire("journal.examen_" + examen.demander(path))
