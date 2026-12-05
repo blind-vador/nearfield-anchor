@@ -88,7 +88,7 @@ fn depuis<T: DeserializeOwned>(obj: &Bound<'_, PyAny>, quoi: &str) -> PyResult<T
 }
 
 /// Type du protocole vers objet Python.
-fn vers_py<T: Serialize>(py: Python<'_>, v: &T) -> PyResult<PyObject> {
+fn vers_py<T: Serialize>(py: Python<'_>, v: &T) -> PyResult<Py<PyAny>> {
     let texte = serde_json::to_string(v).map_err(|e| ErreurFormat::new_err(e.to_string()))?;
     Ok(py.import("json")?.call_method1("loads", (texte,))?.unbind())
 }
@@ -162,7 +162,7 @@ impl Coffre {
     /// La puce de ce programme répond-elle ?
     #[staticmethod]
     fn puce_disponible(py: Python<'_>, programme: std::path::PathBuf) -> bool {
-        py.allow_threads(|| CoffreExterne::disponible(&programme))
+        py.detach(|| CoffreExterne::disponible(&programme))
     }
 
     /// Crée une clé dans la puce. `presence` : chaque signature exigera l'humain
@@ -170,7 +170,7 @@ impl Coffre {
     #[staticmethod]
     #[pyo3(signature = (programme, poignee, presence = false))]
     fn creer_dans_la_puce(py: Python<'_>, programme: std::path::PathBuf, poignee: std::path::PathBuf, presence: bool) -> PyResult<Self> {
-        let c = py.allow_threads(|| CoffreExterne::creer(&programme, &poignee, presence)).map_err(err)?;
+        let c = py.detach(|| CoffreExterne::creer(&programme, &poignee, presence)).map_err(err)?;
         Ok(Coffre::de(c))
     }
 
@@ -178,12 +178,12 @@ impl Coffre {
     #[staticmethod]
     #[pyo3(signature = (programme, poignee, presence = false))]
     fn ouvrir_dans_la_puce(py: Python<'_>, programme: std::path::PathBuf, poignee: std::path::PathBuf, presence: bool) -> PyResult<Self> {
-        let c = py.allow_threads(|| CoffreExterne::ouvrir(&programme, &poignee)).map_err(err)?;
+        let c = py.detach(|| CoffreExterne::ouvrir(&programme, &poignee)).map_err(err)?;
         Ok(Coffre::de(if presence { c.avec_presence() } else { c }))
     }
 
     /// Clé publique d'identité : `{"alg": ..., "pub": ...}`.
-    fn cle_publique(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn cle_publique(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         vers_py(py, &self.inner.cle_publique())
     }
 
@@ -203,17 +203,17 @@ impl Coffre {
 
     /// Signature brute de 64 octets.
     fn signer<'py>(&self, py: Python<'py>, message: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
-        let sig = py.allow_threads(|| self.inner.signer(message)).map_err(err)?;
+        let sig = py.detach(|| self.inner.signer(message)).map_err(err)?;
         Ok(PyBytes::new(py, &sig))
     }
 
     /// Signe une charge (`type`, `parc`, `id` obligatoires) ; rend l'objet signé.
     /// `raison` : ce qu'affiche (et dit) la demande de présence d'une clé humaine.
     #[pyo3(signature = (charge, raison = None))]
-    fn signer_objet(&self, py: Python<'_>, charge: &Bound<'_, PyAny>, raison: Option<&str>) -> PyResult<PyObject> {
+    fn signer_objet(&self, py: Python<'_>, charge: &Bound<'_, PyAny>, raison: Option<&str>) -> PyResult<Py<PyAny>> {
         let v = valeur(charge)?;
         let o = py
-            .allow_threads(|| match raison {
+            .detach(|| match raison {
                 Some(r) => ObjetSigne::signer(&AvecRaison { coffre: &*self.inner, raison: r }, v),
                 None => ObjetSigne::signer(&self.inner, v),
             })
@@ -289,7 +289,7 @@ fn verifier_objet(
     type_attendu: &str,
     parc: &str,
     registre: Option<PyRefMut<'_, RegistreNonces>>,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let o: ObjetSigne = depuis(objet, "objet signé")?;
     let cle: CleIdentite = depuis(cle, "clé")?;
     let mut registre = registre;
@@ -305,7 +305,7 @@ fn verifier_fichiers(objet: &Bound<'_, PyAny>, dossier: std::path::PathBuf) -> P
 
 #[pyfunction]
 fn empreinte_fichier(py: Python<'_>, chemin: std::path::PathBuf) -> PyResult<String> {
-    py.allow_threads(|| objet::empreinte_fichier(&chemin)).map_err(err)
+    py.detach(|| objet::empreinte_fichier(&chemin)).map_err(err)
 }
 
 /// Lève `CheminRefuse` si le chemin relatif n'est pas sûr (1 à 4 noms simples).
@@ -339,7 +339,7 @@ impl Rejoignant {
     }
 
     /// Reçoit la présentation de l'ordonnateur ; rend `(ma_presentation, code)`.
-    fn recevoir(&mut self, py: Python<'_>, presentation: &Bound<'_, PyAny>) -> PyResult<(PyObject, String)> {
+    fn recevoir(&mut self, py: Python<'_>, presentation: &Bound<'_, PyAny>) -> PyResult<(Py<PyAny>, String)> {
         let etat = self.etat.take().ok_or_else(|| AppairageRefuse::new_err("appairage déjà utilisé"))?;
         let b: Presentation = depuis(presentation, "présentation")?;
         let (moi, code) = etat.recevoir(&b).map_err(err)?;
@@ -365,7 +365,7 @@ impl Accueil {
 
     /// Présentation à envoyer à la machine qui rejoint.
     #[getter]
-    fn presentation(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn presentation(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         vers_py(py, &self.presentation)
     }
 
@@ -416,15 +416,15 @@ impl CleTransport {
 
 /// Preuve de renouvellement : l'identité de la machine signe sa nouvelle clé de transport.
 #[pyfunction]
-fn preparer_renouvellement(py: Python<'_>, identite: &Coffre, parc: &str, transport: &[u8]) -> PyResult<PyObject> {
+fn preparer_renouvellement(py: Python<'_>, identite: &Coffre, parc: &str, transport: &[u8]) -> PyResult<Py<PyAny>> {
     vers_py(py, &certificat::preparer_renouvellement(&identite.inner, parc, transport).map_err(err)?)
 }
 
 /// Rotation d'identité (par exemple vers la puce) pour une nouvelle clé de transport :
 /// se joint à `certificat_demande` à la place de la preuve de renouvellement.
 #[pyfunction]
-fn preparer_rotation(py: Python<'_>, ancien: &Coffre, nouveau: &Coffre, parc: &str, transport: &[u8]) -> PyResult<PyObject> {
-    let o = py.allow_threads(|| rotation::preparer(&ancien.inner, &nouveau.inner, parc, transport)).map_err(err)?;
+fn preparer_rotation(py: Python<'_>, ancien: &Coffre, nouveau: &Coffre, parc: &str, transport: &[u8]) -> PyResult<Py<PyAny>> {
+    let o = py.detach(|| rotation::preparer(&ancien.inner, &nouveau.inner, parc, transport)).map_err(err)?;
     vers_py(py, &o)
 }
 
@@ -447,7 +447,7 @@ fn verifier_rotation(
     parc: &str,
     transport_demande: &str,
     registre: Option<PyRefMut<'_, RegistreNonces>>,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let o: ObjetSigne = depuis(preuve, "preuve")?;
     let mut registre = registre;
     let r = rotation::verifier(&o, parc, &depuis(identite, "clé")?, niveau(niveau_nom)?, transport_demande,
@@ -495,7 +495,7 @@ fn emettre_certificat(
     capacites: Vec<String>,
     serie: u64,
     tolerance_logiciel: bool,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let roles = roles(&roles_noms)?;
     let capacites: Vec<&str> = capacites.iter().map(String::as_str).collect();
     let d = Demande {
@@ -540,7 +540,7 @@ impl Revocations {
     }
 
     /// Ordonnateur : publie la liste suivante (et l'adopte) ; rend l'objet signé.
-    fn publier(&mut self, py: Python<'_>, ordonnateur: &Coffre, parc: &str, sujets: Vec<String>) -> PyResult<PyObject> {
+    fn publier(&mut self, py: Python<'_>, ordonnateur: &Coffre, parc: &str, sujets: Vec<String>) -> PyResult<Py<PyAny>> {
         let (suivante, o) = self.inner.publier(&ordonnateur.inner, parc, sujets).map_err(err)?;
         self.inner = suivante;
         vers_py(py, &o)
@@ -564,7 +564,7 @@ fn verifier_certificat(
     revocations: &Revocations,
     tolerance_logiciel: bool,
     instant: Option<i64>,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let o: ObjetSigne = depuis(objet, "objet signé")?;
     let c = certificat::verifier(
         &o,
@@ -589,7 +589,7 @@ fn encoder_message<'py>(py: Python<'py>, message: &Bound<'py, PyAny>) -> PyResul
 
 /// Décode et valide un message reçu.
 #[pyfunction]
-fn decoder_message(py: Python<'_>, octets: &[u8]) -> PyResult<PyObject> {
+fn decoder_message(py: Python<'_>, octets: &[u8]) -> PyResult<Py<PyAny>> {
     vers_py(py, &Message::decoder(octets).map_err(err)?)
 }
 
@@ -606,13 +606,13 @@ fn preparer_migration(
     parc: &str,
     nom: &str,
     transport: Option<&[u8]>,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     vers_py(py, &migration::preparer(&ancien.inner, &nouveau.inner, parc, nom, transport).map_err(err)?)
 }
 
 /// Ancienne clé annoncée, NON vérifiée : sert seulement à retrouver la fiche v1.
 #[pyfunction]
-fn ancienne_annoncee(py: Python<'_>, objet: &Bound<'_, PyAny>) -> PyResult<PyObject> {
+fn ancienne_annoncee(py: Python<'_>, objet: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     vers_py(py, &migration::ancienne_annoncee(&depuis(objet, "objet signé")?).map_err(err)?)
 }
 
@@ -626,7 +626,7 @@ fn verifier_migration(
     parc: &str,
     ancienne_connue: &Bound<'_, PyAny>,
     registre: Option<PyRefMut<'_, RegistreNonces>>,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let o: ObjetSigne = depuis(objet, "objet signé")?;
     let mut registre = registre;
     let m = migration::verifier(&o, parc, &depuis(ancienne_connue, "clé")?, registre.as_mut().map(|r| &mut r.inner))
@@ -769,7 +769,7 @@ fn connecter(
     let cle = cle_transport.inner.clone();
     let delai = delai(delai_sec)?;
     let adresse = adresse.to_string();
-    py.allow_threads(move || {
+    py.detach(move || {
         let mut derniere = None;
         for a in adresse.to_socket_addrs()? {
             match TcpStream::connect_timeout(&a, delai) {
@@ -804,7 +804,7 @@ impl Ecouteur {
     /// Attend une connexion. Rend une `Entrante`, pas encore authentifiée : faire sa
     /// poignée de main (`repondre`) dans un autre fil pour ne bloquer personne.
     fn accepter(&self, py: Python<'_>) -> PyResult<Entrante> {
-        let (flux, adresse) = py.allow_threads(|| self.ecoute.accept()).map_err(es)?;
+        let (flux, adresse) = py.detach(|| self.ecoute.accept()).map_err(es)?;
         Ok(Entrante { flux: Mutex::new(Some(flux)), adresse: adresse.to_string() })
     }
 }
@@ -848,7 +848,7 @@ impl Entrante {
             .map_err(|_| ErreurTransport::new_err("verrou"))?
             .take()
             .ok_or_else(|| ErreurTransport::new_err("connexion déjà utilisée"))?;
-        py.allow_threads(move || poignee(flux, false, &cle, &mon_certificat, &confiance, delai)).map_err(err)
+        py.detach(move || poignee(flux, false, &cle, &mon_certificat, &confiance, delai)).map_err(err)
     }
 }
 
@@ -866,7 +866,7 @@ struct Session {
 impl Session {
     /// Certificat vérifié de l'autre machine.
     #[getter]
-    fn pair(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn pair(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         vers_py(py, &self.pair)
     }
 
@@ -879,7 +879,7 @@ impl Session {
 
     fn envoyer(&self, py: Python<'_>, message: &Bound<'_, PyAny>) -> PyResult<()> {
         let m: Message = serde_json::from_value(valeur(message)?).map_err(|e| MessageRefuse::new_err(e.to_string()))?;
-        py.allow_threads(|| {
+        py.detach(|| {
             let mut e = self.emetteur.lock().map_err(|_| Erreur::Transport("verrou".into()))?;
             e.envoyer(&m)
         })
@@ -887,9 +887,9 @@ impl Session {
     }
 
     /// Message suivant (dict), ou `None` quand l'autre a fermé la connexion.
-    fn recevoir(&self, py: Python<'_>) -> PyResult<Option<PyObject>> {
+    fn recevoir(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         let m = py
-            .allow_threads(|| {
+            .detach(|| {
                 let mut r = self.recepteur.lock().map_err(|_| Erreur::Transport("verrou".into()))?;
                 r.recevoir()
             })
@@ -898,7 +898,7 @@ impl Session {
     }
 
     fn fermer(&self, py: Python<'_>) {
-        py.allow_threads(|| {
+        py.detach(|| {
             if let Ok(e) = self.emetteur.lock() {
                 e.fermer();
             }
@@ -937,7 +937,7 @@ impl CleReception {
     }
 
     /// Objet `cle_reception` signé par le coffre d'identité (vaut 7 jours).
-    fn publier(&self, py: Python<'_>, coffre: &Coffre, parc: &str) -> PyResult<PyObject> {
+    fn publier(&self, py: Python<'_>, coffre: &Coffre, parc: &str) -> PyResult<Py<PyAny>> {
         vers_py(py, &self.inner.publier(&coffre.inner, parc).map_err(err)?)
     }
 }
@@ -966,9 +966,9 @@ fn verifier_cle_reception<'py>(py: Python<'py>, objet: &Bound<'py, PyAny>, ident
 
 /// Scelle des octets pour [(id, clé de réception)] ; rend l'enveloppe (dict).
 #[pyfunction]
-fn sceller(py: Python<'_>, destinataires_: Vec<(String, Vec<u8>)>, de: &str, contexte: &str, donnees: &[u8]) -> PyResult<PyObject> {
+fn sceller(py: Python<'_>, destinataires_: Vec<(String, Vec<u8>)>, de: &str, contexte: &str, donnees: &[u8]) -> PyResult<Py<PyAny>> {
     let d = destinataires(destinataires_)?;
-    let e = py.allow_threads(|| enveloppe::sceller(&d, de, contexte, donnees)).map_err(err)?;
+    let e = py.detach(|| enveloppe::sceller(&d, de, contexte, donnees)).map_err(err)?;
     vers_py(py, &e)
 }
 
@@ -978,7 +978,7 @@ fn ouvrir<'py>(py: Python<'py>, env: &Bound<'py, PyAny>, moi: &str, de: &str, cl
     let e: enveloppe::Enveloppe = depuis(env, "enveloppe")?;
     let t = trousseau(&cles);
     let clair = py
-        .allow_threads(|| enveloppe::ouvrir(&e, moi, de, &t.iter().map(|c| c.as_ref()).collect::<Vec<_>>()))
+        .detach(|| enveloppe::ouvrir(&e, moi, de, &t.iter().map(|c| c.as_ref()).collect::<Vec<_>>()))
         .map_err(err)?;
     Ok(PyBytes::new(py, &clair))
 }
@@ -992,9 +992,9 @@ fn sceller_fichier(
     contexte: &str,
     source: std::path::PathBuf,
     cible: std::path::PathBuf,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let d = destinataires(destinataires_)?;
-    let e = py.allow_threads(|| enveloppe::sceller_fichier(&d, de, contexte, &source, &cible)).map_err(err)?;
+    let e = py.detach(|| enveloppe::sceller_fichier(&d, de, contexte, &source, &cible)).map_err(err)?;
     vers_py(py, &e)
 }
 
@@ -1011,7 +1011,7 @@ fn ouvrir_fichier<'py>(
 ) -> PyResult<()> {
     let e: enveloppe::Enveloppe = depuis(entete, "enveloppe")?;
     let t = trousseau(&cles);
-    py.allow_threads(|| {
+    py.detach(|| {
         enveloppe::ouvrir_fichier(&e, moi, de, &t.iter().map(|c| c.as_ref()).collect::<Vec<_>>(), &source, &cible)
     })
     .map_err(err)
@@ -1044,11 +1044,11 @@ fn preparer_validation(
     decision_nom: &str,
     motif: Option<&str>,
     raison: Option<&str>,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let c = valeur(charge)?;
     let d = decision(decision_nom)?;
     let o = py
-        .allow_threads(|| match raison {
+        .detach(|| match raison {
             Some(r) => validation::preparer(&AvecRaison { coffre: &*humain.inner, raison: r }, parc, &c, d, motif),
             None => validation::preparer(&humain.inner, parc, &c, d, motif),
         })
@@ -1078,7 +1078,7 @@ fn verifier_validation(objet: &Bound<'_, PyAny>, humain: &Bound<'_, PyAny>, parc
 
 /// L'ordonnateur émet un ticket : brouillon + validation humaine acceptée de moins de 5 min.
 #[pyfunction]
-fn emettre_ticket(py: Python<'_>, ordonnateur: &Coffre, brouillon: &Bound<'_, PyAny>, validation_: &Bound<'_, PyAny>, humains: &Bound<'_, PyAny>) -> PyResult<PyObject> {
+fn emettre_ticket(py: Python<'_>, ordonnateur: &Coffre, brouillon: &Bound<'_, PyAny>, validation_: &Bound<'_, PyAny>, humains: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     let b: ticket::Brouillon = depuis(brouillon, "brouillon de ticket")?;
     let v: ObjetSigne = depuis(validation_, "validation")?;
     vers_py(py, &ticket::emettre(&ordonnateur.inner, &b, &v, &cles_humaines(humains)?).map_err(err)?)
@@ -1086,7 +1086,7 @@ fn emettre_ticket(py: Python<'_>, ordonnateur: &Coffre, brouillon: &Bound<'_, Py
 
 /// Vérifie un ticket reçu ; rend son brouillon (ce que l'humain a validé).
 #[pyfunction]
-fn verifier_ticket(py: Python<'_>, objet: &Bound<'_, PyAny>, ordonnateur: &Bound<'_, PyAny>, parc: &str, humains: &Bound<'_, PyAny>) -> PyResult<PyObject> {
+fn verifier_ticket(py: Python<'_>, objet: &Bound<'_, PyAny>, ordonnateur: &Bound<'_, PyAny>, parc: &str, humains: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     let t: ObjetSigne = depuis(objet, "ticket")?;
     vers_py(py, &ticket::verifier(&t, &depuis(ordonnateur, "clé")?, parc, &cles_humaines(humains)?).map_err(err)?)
 }
@@ -1102,7 +1102,7 @@ fn emettre_sous_ticket(
     parent: &Bound<'_, PyAny>,
     validation_: Option<&Bound<'_, PyAny>>,
     humains: &Bound<'_, PyAny>,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let b: ticket::Brouillon = depuis(sous, "sous-ticket")?;
     let p: ObjetSigne = depuis(parent, "ticket parent")?;
     let v: Option<ObjetSigne> = validation_.map(|v| depuis(v, "validation")).transpose()?;
@@ -1118,7 +1118,7 @@ fn verifier_sous_ticket(
     ordonnateur: &Bound<'_, PyAny>,
     parc: &str,
     humains: &Bound<'_, PyAny>,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let s: ObjetSigne = depuis(sous, "sous-ticket")?;
     let p: ObjetSigne = depuis(parent, "ticket parent")?;
     vers_py(py, &ticket::verifier_sous_ticket(&s, &p, &depuis(ordonnateur, "clé")?, parc, &cles_humaines(humains)?).map_err(err)?)
@@ -1151,7 +1151,7 @@ fn ecrire_journal(
     genre: &str,
     texte: Option<&str>,
     donnees: Option<&Bound<'_, PyAny>>,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let t: ObjetSigne = depuis(ticket_objet, "ticket")?;
     let p: Option<ObjetSigne> = precedente.map(|p| depuis(p, "entrée précédente")).transpose()?;
     let g: journal::Genre =
@@ -1163,7 +1163,7 @@ fn ecrire_journal(
 /// Vérifie un journal complet ; `cles` : {identifiant: clé} des signataires connus.
 /// Rend les entrées vérifiées (dict).
 #[pyfunction]
-fn verifier_journal(py: Python<'_>, ticket_objet: &Bound<'_, PyAny>, entrees: &Bound<'_, PyAny>, parc: &str, cles: &Bound<'_, PyAny>) -> PyResult<PyObject> {
+fn verifier_journal(py: Python<'_>, ticket_objet: &Bound<'_, PyAny>, entrees: &Bound<'_, PyAny>, parc: &str, cles: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     let t: ObjetSigne = depuis(ticket_objet, "ticket")?;
     let e: Vec<ObjetSigne> = depuis(entrees, "entrées")?;
     let c: std::collections::HashMap<String, CleIdentite> = depuis(cles, "clés")?;
