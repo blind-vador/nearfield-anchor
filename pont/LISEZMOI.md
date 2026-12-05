@@ -15,7 +15,7 @@ Spécification complète : `specs/protocole-v2.md` dans le dossier de conception
 |---|---|
 | `jcs` | Forme canonique JSON (RFC 8785, entiers seulement) : ce qui est signé |
 | `cles` | Clés Ed25519 et P-256, coffres, identifiants de machine. Relit la `cle.pem` de la v1 |
-| `puce` | Coffres matériels par un programme local au protocole fermé : `pf-enclave` (Secure Enclave du Mac, `bridge/pf_enclave.swift`), `pf-tpm` (TPM 2.0 sous Linux, `tools/pf-tpm`). Choix de l'identité : la puce si elle existe, sinon le fichier ; une identité neuve va dans la puce si elle répond, sinon repli logiciel (Raspberry Pi). Programme vérifié (chemin absolu, à nous ou à root, non modifiable par d'autres), environnement réduit, chaque signature revérifiée |
+| `puce` | Coffres matériels par un programme local au protocole fermé : `pf-enclave` (Secure Enclave du Mac, `bridge/pf_enclave.swift`), `pf-tpm` (TPM 2.0 sous Linux, `tools/pf-tpm`), `pf-cng.exe` (TPM 2.0 et Windows Hello sous Windows, `tools/pf-cng`). Choix de l'identité : la puce si elle existe, sinon le fichier ; une identité neuve va dans la puce si elle répond, sinon repli logiciel (Raspberry Pi). Programme vérifié (chemin absolu, à nous ou à root, non modifiable par d'autres), environnement réduit, chaque signature revérifiée |
 | `rotation` | Passage d'une identité v2 à une autre (logiciel → puce) sans nouvel appairage : nouvelle clé contresignée par l'ancienne, liée à la clé de transport ; jamais de la puce vers le logiciel |
 | `objet` | Objets signés pour le NAS : vérification, empreintes des fichiers joints, noms sûrs, registre anti-rejeu de 7 jours |
 | `enveloppe` | Chiffrement à destinataires multiples (spec §6.2) : clé de réception X25519 publiée chaque semaine (objet signé), X25519 éphémère + HKDF-SHA256 + ChaCha20-Poly1305, contenu en blocs de 64 Kio liés à l'entête ; octets ou fichiers |
@@ -52,6 +52,11 @@ mkdir -p /tmp/tpm && swtpm socket --tpmstate dir=/tmp/tpm --tpm2 --server type=t
   --ctrl type=tcp,port=2322 --flags not-need-init,startup-clear --daemon
 TPM2TOOLS_TCTI=swtpm:port=2321 PF_PUCE_PROGRAMME=$PWD/../tools/pf-tpm cargo test --test puce
 ```
+
+Sous Windows, avec le vrai TPM (essayé le 2026-12-04 sur un Ryzen, fTPM AMD) : construire `pf-cng.exe`
+(`powershell -File ..\tools\pf-cng\construire.ps1`), puis
+`$env:PF_PUCE_PROGRAMME='<chemin>\pf-cng.exe'; cargo test --test puce`. Pas de droits Unix sous Windows :
+les tests du mode 0600 n'y vérifient rien, le dossier du pont est protégé par ses ACL (`bridge/installer.ps1`).
 
 ## Liaison Python (`python/`)
 

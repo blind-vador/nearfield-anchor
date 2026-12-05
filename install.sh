@@ -378,6 +378,12 @@ systemctl enable smbd
 systemctl restart smbd
 # NetBIOS est coupe dans smb.conf (SMB3 chiffre sur le port 445 seulement) : nmbd ne sert plus.
 systemctl disable --now nmbd 2>/dev/null || true
+# Annonce mDNS du Pi (_nearfield._tcp) : l'assistant d'installation des machines compagnes
+# (installer-compagne.sh / .ps1) trouve ainsi le Pi et le partage sans rien taper.
+if [ -d /etc/avahi/services ]; then
+    install -m 644 "$REPO_DIR/nas/nearfield.avahi.service" /etc/avahi/services/nearfield.service
+    systemctl reload avahi-daemon 2>/dev/null || systemctl restart avahi-daemon 2>/dev/null || true
+fi
 
 # SSH : cles seulement, plus de mot de passe ni de connexion root (lot 0 de
 # Prismaforge). Seulement si $RUN_USER a deja une cle autorisee : sinon on

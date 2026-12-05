@@ -56,7 +56,8 @@ def test_fichier_de_cle_0600_et_relu(tmp_path):
     b = np_.Coffre.charger_ou_creer(str(chemin), "p256")
     assert a.cle_publique() == b.cle_publique()
     assert a.cle_publique()["alg"] == "ed25519"
-    assert os.stat(chemin).st_mode & 0o777 == 0o600
+    # Sous Windows, pas de droits Unix : le dossier est protege par ses ACL (installer.ps1).
+    assert os.name == "nt" or os.stat(chemin).st_mode & 0o777 == 0o600
 
 
 def objet_travail(c, **autres):
@@ -471,7 +472,7 @@ def test_ouvrir_ne_cree_jamais_de_cle(tmp_path):
 def test_enveloppe_aller_retour_et_refus(tmp_path):
     identite_pi = np_.Coffre.generer("p256")
     mac = np_.CleReception.charger_ou_creer(tmp_path / "reception.cle")
-    assert (tmp_path / "reception.cle").stat().st_mode & 0o777 == 0o600
+    assert os.name == "nt" or (tmp_path / "reception.cle").stat().st_mode & 0o777 == 0o600
     ryzen = np_.CleReception.generer()
     identite_mac = np_.Coffre.generer("p256")
     publication = mac.publier(identite_mac, "parc1")
@@ -519,7 +520,7 @@ def test_enveloppe_fichier(tmp_path):
 def test_cle_de_transport_gardee_et_relue(tmp_path):
     t = np_.CleTransport()
     t.enregistrer(tmp_path / "transport.cle")
-    assert (tmp_path / "transport.cle").stat().st_mode & 0o777 == 0o600
+    assert os.name == "nt" or (tmp_path / "transport.cle").stat().st_mode & 0o777 == 0o600
     assert np_.CleTransport.charger(tmp_path / "transport.cle").public == t.public
     with pytest.raises(np_.ErreurPont):
         (tmp_path / "abime.cle").write_bytes(b"court")

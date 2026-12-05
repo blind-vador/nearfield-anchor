@@ -28,12 +28,19 @@ echo "-- dependances (openssl, libsndfile, ncurses, cmake) --"
 # dongle local sur le Mac.
 "$CONDA" install -y -q -p "$ENV" -c conda-forge openssl libsndfile ncurses cmake make pkg-config rtl-sdr >/dev/null
 
-SDK="$(xcrun --show-sdk-path)"
+EXTRA=""
+[ "$(uname)" = "Darwin" ] && EXTRA="-DCMAKE_OSX_SYSROOT=$(xcrun --show-sdk-path)"
+# Sous Linux, l'iconv.h de conda (libiconv) masque celui de la glibc : ses fonctions s'appellent alors
+# libiconv_open... et il faut lier libiconv (constate 2026-12-04, moteur WSL ; macOS lie iconv d'office).
+[ "$(uname)" = "Linux" ] && EXTRA="-DCMAKE_C_STANDARD_LIBRARIES=$ENV/lib/libiconv.so -DCMAKE_CXX_STANDARD_LIBRARIES=$ENV/lib/libiconv.so"
 export PATH="$ENV/bin:$PATH"
-COMMUN="-DCMAKE_OSX_SYSROOT=$SDK -DCMAKE_PREFIX_PATH=$ENV -DCMAKE_INSTALL_PREFIX=$ENV -DCMAKE_INSTALL_RPATH=$ENV/lib -DCMAKE_BUILD_TYPE=Release"
+COMMUN="$EXTRA -DCMAKE_PREFIX_PATH=$ENV -DCMAKE_INSTALL_PREFIX=$ENV -DCMAKE_INSTALL_RPATH=$ENV/lib -DCMAKE_BUILD_TYPE=Release"
 
 echo "-- mbelib-neo --"
 git clone --quiet https://github.com/arancormonk/mbelib-neo.git "$BUILD/mbelib-neo"
+# Version du meme jour que dsd-neo eb1a3409 : les suivantes rangent leurs notices ailleurs (pffft-neo/)
+# et le cmake de dsd-neo refuse alors de configurer (constate 2026-12-04, moteur WSL).
+git -C "$BUILD/mbelib-neo" checkout --quiet v2.6.5
 cmake -S "$BUILD/mbelib-neo" -B "$BUILD/mbelib-neo/build" $COMMUN >/dev/null
 cmake --build "$BUILD/mbelib-neo/build" -j4 >/dev/null
 cmake --install "$BUILD/mbelib-neo/build" >/dev/null

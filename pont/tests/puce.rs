@@ -10,12 +10,12 @@ fn programme() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
     for dossier in exe.ancestors() {
         for profil in ["debug", "release"] {
-            let p = dossier.join(profil).join("examples").join("puce_factice");
+            let p = dossier.join(profil).join("examples").join(format!("puce_factice{}", std::env::consts::EXE_SUFFIX));
             if p.is_file() {
                 return p;
             }
         }
-        let p = dossier.join("examples").join("puce_factice");
+        let p = dossier.join("examples").join(format!("puce_factice{}", std::env::consts::EXE_SUFFIX));
         if p.is_file() {
             return p;
         }

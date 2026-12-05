@@ -15,6 +15,9 @@
 //!   Touch ID ou le mot de passe de la session : c'est la clé humaine.
 //! - Linux : `pf-tpm` (outils tpm2) ; la poignée est un dossier qui contient la clé
 //!   enveloppée par le TPM.
+//! - Windows : `pf-cng.exe` (C#, CNG) ; la poignée est un dossier qui nomme la clé du
+//!   « Microsoft Platform Crypto Provider » (TPM), ou du fournisseur Passport (Windows Hello)
+//!   avec `--presence`.
 //! - Sans puce (Raspberry Pi) : repli sur [`CoffreLogiciel`], niveau logiciel.
 //!
 //! Le programme reçoit des arguments fixes (jamais de shell), un environnement réduit,
@@ -71,6 +74,9 @@ pub fn verifier_programme(programme: &Path) -> Resultat<()> {
     if !m.file_type().is_file() {
         return Err(Erreur::Cle("programme de puce : fichier ordinaire exigé (pas de lien)".into()));
     }
+    // Windows : pas de propriétaire ni de mode Unix à lire ici ; le programme vit dans le dossier du
+    // pont (`%USERPROFILE%\.nearfield-bridge\bin`), dont les ACL ne laissent écrire que ce compte et
+    // SYSTEM (bridge/installer.ps1). Vérifier ces ACL depuis le crate reste à faire.
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;

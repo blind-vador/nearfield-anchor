@@ -41,6 +41,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import threading
 import time
 
@@ -51,6 +52,9 @@ MAX_PHRASE = 2000
 MAX_EVENEMENTS = 3000    # par travail : au-dela, plus rien n'est relaye (le travail continue)
 MAX_SECONDES = 6 * 3600
 GARDEES = ("HOME", "PATH", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR")
+# Sous Windows, un programme ne demarre pas sans SystemRoot, et cherche ses dossiers ici.
+GARDEES_WINDOWS = ("SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "TEMP", "TMP", "USERPROFILE", "USERNAME",
+                   "LOCALAPPDATA", "APPDATA", "PATHEXT", "COMSPEC", "NUMBER_OF_PROCESSORS")
 
 ETAT_SEC = 60            # l etat se demande au plus une fois par minute
 MAX_ETAT = 8192
@@ -65,6 +69,8 @@ _verrou = threading.Lock()
 
 
 def environnement():
+    if sys.platform == "win32":  # noms de variables sans casse sous Windows
+        return {k: v for k, v in os.environ.items() if k.upper() in GARDEES_WINDOWS + ("PATH",)}
     env = {k: v for k, v in os.environ.items() if k in GARDEES or k.startswith("LC_")}
     env.setdefault("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
     return env
@@ -220,18 +226,24 @@ def _echeance(job):
 def executer(externe, job, dossier, relayer, journal=print):
     """Lance le programme sur ce travail : (etat, sorties, message), comme les autres
     traitements du pont. relayer(etape, phrase, pourcentage) envoie la progression."""
+    windows = sys.platform == "win32"
+    groupe = {"creationflags": 0x00000200} if windows else {"start_new_session": True}  # CREATE_NEW_PROCESS_GROUP
     p = subprocess.Popen(externe["programme"] + ["--travail", dossier], stdin=subprocess.PIPE,
-                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environnement(),
-                         cwd=dossier, start_new_session=True)
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                         env=environnement(), cwd=dossier, **groupe)  # UTF-8 : aussi sous Windows
     arret = {"delai": False}
 
     def tuer():
         arret["delai"] = True
         try:
+            if windows:  # pas de groupe de processus Unix : taskkill arrete l'arbre entier
+                import plateforme_windows
+                plateforme_windows.tuer_arbre(p.pid)
+                return
             os.killpg(p.pid, signal.SIGTERM)
             time.sleep(5)
             os.killpg(p.pid, signal.SIGKILL)
-        except OSError:
+        except (OSError, subprocess.TimeoutExpired):
             pass
     minuterie = threading.Timer(_echeance(job), tuer)
     minuterie.daemon = True
