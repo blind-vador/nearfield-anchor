@@ -167,8 +167,9 @@ class Requete(unittest.TestCase):
         cx = mock.Mock(id="x")
         with mock.patch("speak.parler", return_value="fr-FR-HenriNeural") as p:
             r = extensions.parler(cx, {"texte": "Bonjour\n  toi", "voix": "fr-FR-HenriNeural", "debit": "+25%"})
-            self.assertEqual(r, {"dit": True, "voix": "fr-FR-HenriNeural"})
-            p.assert_called_once_with("Bonjour toi", voix="fr-FR-HenriNeural", debit="+25%", hauteur=None, garder=False)
+            self.assertEqual(r, {"dit": True, "voix": "fr-FR-HenriNeural", "coupee": False})
+            p.assert_called_once_with("Bonjour toi", voix="fr-FR-HenriNeural", debit="+25%", hauteur=None, garder=False,
+                                      couper=mock.ANY)
             for mauvais in ({"texte": ""}, {"texte": "a" * 3001}, {"texte": "a", "debit": "vite"},
                             {"texte": "a", "debit": "+300%"}, {"texte": "a", "hauteur": "+90Hz"},
                             {"texte": "a", "voix": 3}):
@@ -177,6 +178,56 @@ class Requete(unittest.TestCase):
         with mock.patch("speak.parler", return_value=None):
             self.assertEqual(extensions.parler(cx, {"texte": "a"})["dit"], False)
         self.assertIn("parler", extensions.LONGUES)
+
+
+class Couper(unittest.TestCase):
+    """Un logiciel coupe net sa phrase devenue fausse (parler_couper, 2026-12-06)."""
+
+    def test_phrase_coupee_en_cours(self):
+        import threading
+        import time
+        import audio_lock
+        import speak
+        ticket = audio_lock.Ticket("logiciels")
+
+        def annoncer(*a, **k):        # un lecteur qui regarde le ticket a chaque morceau
+            for _ in range(100):
+                if ticket.dropped:
+                    return
+                time.sleep(0.05)
+        couper = threading.Event()
+        threading.Timer(0.3, couper.set).start()
+        liberes = []
+        debut = time.monotonic()
+        with mock.patch.object(voix_sources, "choix_impose", return_value={"moteur": "edge", "voix": "x"}), \
+                mock.patch.object(audio_lock, "acquire", return_value=ticket), \
+                mock.patch.object(audio_lock, "release", side_effect=lambda t: liberes.append(t.dropped)), \
+                mock.patch.object(speak, "_annoncer", side_effect=annoncer):
+            speak.parler("une longue phrase", couper=couper)
+        self.assertLess(time.monotonic() - debut, 2)
+        self.assertEqual(liberes, [False], "entree du registre retiree malgre l'abandon")
+
+    def test_coupee_avant_son_tour(self):
+        import threading
+        import speak
+        e = threading.Event()
+        e.set()
+        with mock.patch("audio_lock.acquire") as acq:
+            self.assertIsNone(speak.parler("x", couper=e))
+        acq.assert_not_called()
+
+    def test_seulement_les_siennes(self):
+        import threading
+        import extensions
+        a, b = threading.Event(), threading.Event()
+        extensions._paroles.update({"logiciel-a": {a}, "logiciel-b": {b}})
+        try:
+            r = extensions.parler_couper(mock.Mock(id="logiciel-a"), {})
+        finally:
+            extensions._paroles.pop("logiciel-a", None)
+            extensions._paroles.pop("logiciel-b", None)
+        self.assertEqual((r["coupees"], a.is_set(), b.is_set()), (1, True, False))
+        self.assertNotIn("parler_couper", extensions.LONGUES)
 
 
 if __name__ == "__main__":

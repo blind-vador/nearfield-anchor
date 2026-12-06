@@ -370,6 +370,10 @@ class Speech:
                 self._attente.stop()
                 if not data:
                     break
+                if self._ticket is not None and self._ticket.dropped and not self._ticket.silent:
+                    # Abandonné en cours de phrase (speak.parler, « couper ») : arrêt net, pas une fin muette.
+                    self.kill()
+                    break
                 if self._record is not None:
                     self._record.writeframes(data)
                 self._aplay.stdin.write(scale(data, self._ticket) if scale else data)

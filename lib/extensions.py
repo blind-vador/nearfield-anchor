@@ -77,6 +77,8 @@ Requetes (LISTE FERMEE ; chacune porte un "id", la reponse le rappelle en
                                            l'ordonnateur, dans la voix demandee (id du catalogue ;
                                            absente : celle de la source « logiciels »), a son tour
                                            dans les priorites ; repond une fois dit ; long
+  parler_couper    {}                      arrete net les phrases de ce logiciel en cours ou qui
+                                           attendent leur tour (devenues fausses) ; rien d'autre
   interface_servir {}                      (capacite "interface") devenir le front de l'IDE : les
                                            requetes des coquilles arrivent en evenements
                                            {"type": "interface_requete", requete, appareil,
@@ -1094,9 +1096,33 @@ def parler(cx, req):
             raise Refus("%s : de -%d a +%d" % (champ, borne, borne))
     texte = " ".join(texte.split())
     print(f"[extensions] {cx.id} parle", flush=True)
-    dite = speak.parler(texte, voix=voix, debit=req.get("debit"), hauteur=req.get("hauteur"),
-                        garder=req.get("garder") is True)
-    return {"dit": dite is not None, "voix": dite}
+    couper = threading.Event()
+    with _verrou_paroles:
+        _paroles.setdefault(cx.id, set()).add(couper)
+    try:
+        dite = speak.parler(texte, voix=voix, debit=req.get("debit"), hauteur=req.get("hauteur"),
+                            garder=req.get("garder") is True, couper=couper)
+    finally:
+        with _verrou_paroles:
+            _paroles.get(cx.id, set()).discard(couper)
+    return {"dit": dite is not None, "voix": dite, "coupee": couper.is_set()}
+
+
+# Paroles en cours, par logiciel : parler_couper n'arrete que les siennes.
+_paroles = {}
+_verrou_paroles = threading.Lock()
+
+
+def parler_couper(cx, req):
+    """Le logiciel arrete net ses propres phrases en cours ou en attente de leur tour (une phrase
+    devenue fausse : la validation qu'elle demandait vient d'etre faite). Rien d'autre n'est coupe."""
+    with _verrou_paroles:
+        en_cours = list(_paroles.get(cx.id, ()))
+    for e in en_cours:
+        e.set()
+    if en_cours:
+        print(f"[extensions] {cx.id} coupe {len(en_cours)} phrase(s)", flush=True)
+    return {"coupees": len(en_cours)}
 
 
 MAX_A_PREPARER = 200
@@ -1309,6 +1335,7 @@ REQUETES = {
     "preavis_pret": preavis_pret,
     "voix_catalogue": voix_catalogue,
     "parler": parler,
+    "parler_couper": parler_couper,
     "son_boucle": son_boucle,
     "voix_preparer": voix_preparer,
     "interface_servir": interface_servir,

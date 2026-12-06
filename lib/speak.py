@@ -458,11 +458,15 @@ def preparer(text, voix=None, debit=None, source="logiciels"):
             pass
 
 
-def parler(text, voix=None, debit=None, hauteur=None, source="logiciels", garder=False):
+def parler(text, voix=None, debit=None, hauteur=None, source="logiciels", garder=False, couper=None):
     """Parole demandée par un logiciel installé (point d'accès des extensions) : une voix
     du catalogue par son nom (lib/voix_sources.py), à son tour dans la file des priorités.
     garder=True : phrase qui revient (messages fixes) : gardée par voix et rejouée sans synthèse.
-    Rend la voix qui a parlé, ou None si une source plus importante l'a fait taire."""
+    couper : threading.Event ; posé pendant la phrase, elle s'arrête aussitôt (le logiciel la sait
+    dépassée : une validation demandée vient d'être faite). Rend la voix qui a parlé, ou None si une
+    source plus importante l'a fait taire ou si elle a été coupée avant de commencer."""
+    if couper is not None and couper.is_set():
+        return None
     import audio_lock
     choix = voix_sources.choix_impose(voix, source, debit, hauteur)
     son, temporaire, flux = None, True, None
@@ -487,6 +491,17 @@ def parler(text, voix=None, debit=None, hauteur=None, source="logiciels", garder
             print(f"[voix] {choix['voix']} muette : voix de la source")
             choix = voix_sources.choisir(source)
     lock = audio_lock.acquire(source)
+    coupe = {}
+    fini = threading.Event()
+    if couper is not None and not lock.dropped:
+        def guetter():
+            # Le ticket abandonné : chaque lecteur le regarde à chaque morceau (gain nul, arrêt).
+            while not fini.is_set():
+                if couper.wait(0.2):
+                    coupe["oui"] = True
+                    lock.dropped = True
+                    return
+        threading.Thread(target=guetter, daemon=True).start()
     try:
         if lock.dropped:
             return None
@@ -503,6 +518,10 @@ def parler(text, voix=None, debit=None, hauteur=None, source="logiciels", garder
             _annoncer(None, text, label=source, source=source, choix=choix, repetitive=garder)
         return choix.get("voix")
     finally:
+        fini.set()
+        if coupe:              # abandonné en cours : son entrée du registre est à retirer quand même
+            lock.dropped = False
+            print(f"[voix] {source} : phrase coupee par le logiciel")
         audio_lock.release(lock)
         if flux is not None:
             flux.arreter()
