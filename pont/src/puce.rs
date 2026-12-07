@@ -116,6 +116,13 @@ fn lancer(programme: &Path, args: &[OsString], entree: Option<&[u8]>, delai: Dur
     if let Some(t) = std::env::var_os("TPM2TOOLS_TCTI") {
         cmd.env("TPM2TOOLS_TCTI", t);
     }
+    // Windows : lancé par une application fenêtrée (sans console), pf-cng en ouvrirait une à chaque appel, dans
+    // Windows Terminal quand il est le terminal par défaut. CREATE_NO_WINDOW : jamais de fenêtre.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
     let mut enfant = cmd.spawn().map_err(|e| Erreur::Cle(format!("programme de puce : {e}")))?;
     if let (Some(m), Some(mut sin)) = (entree, enfant.stdin.take()) {
         let m = m.to_vec();
