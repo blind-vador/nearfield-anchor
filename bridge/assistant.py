@@ -460,8 +460,25 @@ def decodeurs(pont_ok):
 
 # --- 6. la puce et la cle humaine ------------------------------------------------------------
 
+PIN_HELLO = (r"SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers"
+             r"\{D6886603-9D2F-4EB2-B667-1971041FA96B}")  # fournisseur d'identification « PIN » de Windows Hello
+
+
 def hello_pret():
-    return WINDOWS and re.search(r"NgcSet\s*:\s*YES", sortie(["dsregcmd", "/status"])) is not None
+    """Windows Hello configure pour ce compte. NgcSet de dsregcmd ne vaut YES que sur un PC joint a un domaine ou a
+    Entra ID : sur un PC personnel (compte Microsoft ou local), c'est le PIN enregistre pour ce compte qui le dit."""
+    if not WINDOWS:
+        return False
+    try:
+        import winreg
+        sid = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, text=True,
+                             timeout=10).stdout.strip().split(",")[-1].strip('"')
+        if sid.startswith("S-1-"):
+            winreg.CloseKey(winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, PIN_HELLO + "\\" + sid))
+            return True
+    except (OSError, subprocess.SubprocessError, IndexError):
+        pass
+    return re.search(r"NgcSet\s*:\s*YES", sortie(["dsregcmd", "/status"])) is not None
 
 
 def puce():

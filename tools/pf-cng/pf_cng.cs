@@ -108,8 +108,13 @@ static class PfCng
 
         var p = new CngKeyCreationParameters();
         p.Provider = new CngProvider(fournisseur);
-        p.ExportPolicy = CngExportPolicies.None;
-        p.KeyUsage = CngKeyUsages.Signing;
+        // Windows Hello (Passport) refuse qu'on regle l'export ou l'usage (NTE_BAD_FLAGS, « Indicateurs specifies
+        // non valides ») : ses cles sont de toute facon non exportables. Reglages reserves a la cle du TPM.
+        if (!presence)
+        {
+            p.ExportPolicy = CngExportPolicies.None;
+            p.KeyUsage = CngKeyUsages.Signing;
+        }
         p.KeyCreationOptions = CngKeyCreationOptions.None;
         if (presence)
             p.Parameters.Add(new CngProperty("Use Context", Encoding.Unicode.GetBytes("Cle humaine nearfield\0"),
@@ -118,10 +123,11 @@ static class PfCng
         try { cle = CngKey.Create(CngAlgorithm.ECDsaP256, nom, p); }
         catch (CryptographicException e)
         {
-            if (presence)  // sans PIN Windows Hello, le fournisseur Passport n'a pas de conteneur pour ce compte
-                throw new ErreurPf(2, "Windows Hello n'est pas configure pour ce compte : Parametres, Comptes, "
-                    + "Options de connexion, PIN (Windows Hello). Le compte doit avoir un mot de passe. ("
-                    + e.Message.Trim() + ")");
+            // La raison de Windows d'abord : « pas configure » n'est qu'une cause possible parmi d'autres.
+            if (presence)
+                throw new ErreurPf(2, "Windows Hello a refuse de creer la cle humaine : " + e.Message.Trim()
+                    + " Si Windows Hello n'est pas encore configure pour ce compte : Parametres, Comptes, "
+                    + "Options de connexion, PIN (Windows Hello).");
             throw new ErreurPf(2, "creation refusee : " + e.Message.Trim());
         }
         using (cle)
@@ -181,6 +187,19 @@ static class PfCng
                 if (fenetre != IntPtr.Zero)
                     cle.SetProperty(new CngProperty("HWND Handle", BitConverter.GetBytes(fenetre.ToInt64()),
                         CngPropertyOptions.None));
+                // ECDsaCng refuse une cle Windows Hello (groupe d'algorithmes qu'il ne reconnait pas) : Windows
+                // signe lui-meme l'empreinte SHA-256, en IEEE P1363 (r||s) comme ECDsaCng.
+                byte[] empreinte;
+                using (var sha = SHA256.Create()) { empreinte = sha.ComputeHash(message); }
+                byte[] brute = new byte[64];
+                int longueur;
+                int etat = NCryptSignHash(cle.Handle, IntPtr.Zero, empreinte, empreinte.Length, brute, brute.Length,
+                    out longueur, 0);
+                if (etat != 0)
+                    throw new ErreurPf(2, "signature refusee par Windows Hello (0x" + etat.ToString("X8") + ")");
+                if (longueur != 64) throw new ErreurPf(2, "signature inattendue");
+                Sortir(brute);
+                return 0;
             }
             using (var ecdsa = new ECDsaCng(cle))
             {
@@ -209,6 +228,9 @@ static class PfCng
         }
     }
 
+    [DllImport("ncrypt.dll")]
+    static extern int NCryptSignHash(Microsoft.Win32.SafeHandles.SafeNCryptKeyHandle cle, IntPtr remplissage,
+        byte[] empreinte, int tailleEmpreinte, byte[] signature, int tailleSignature, out int ecrit, int drapeaux);
     [DllImport("kernel32.dll")] static extern IntPtr GetConsoleWindow();
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
 }
