@@ -182,8 +182,10 @@ static class PfCng
                 string texte = string.IsNullOrEmpty(raison) ? "Validation nearfield" : raison;
                 cle.SetProperty(new CngProperty("Use Context", Encoding.Unicode.GetBytes(texte + "\0"),
                     CngPropertyOptions.None));
+                // La console seulement si elle se voit : celle de la coquille Prismaforge est cachee, et une fenetre
+                // cachee comme parent laisserait la demande de Windows Hello hors de vue.
                 IntPtr fenetre = GetConsoleWindow();
-                if (fenetre == IntPtr.Zero) fenetre = GetForegroundWindow();
+                if (fenetre == IntPtr.Zero || !IsWindowVisible(fenetre)) fenetre = GetForegroundWindow();
                 if (fenetre != IntPtr.Zero)
                     cle.SetProperty(new CngProperty("HWND Handle", BitConverter.GetBytes(fenetre.ToInt64()),
                         CngPropertyOptions.None));
@@ -233,4 +235,5 @@ static class PfCng
         byte[] empreinte, int tailleEmpreinte, byte[] signature, int tailleSignature, out int ecrit, int drapeaux);
     [DllImport("kernel32.dll")] static extern IntPtr GetConsoleWindow();
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr fenetre);
 }
