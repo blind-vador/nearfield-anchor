@@ -1025,6 +1025,11 @@ def recevoir_requete_interface(cid, card, msg):
                                            "L'interface de l'IDE n'est pas démarrée.".encode()):
             pont_v2.envoyer_brut(cid, m)
         return
+    # Une action (POST…) ou l'ouverture de la page : l'humain est devant cet appareil. Les lectures
+    # automatiques de la page (avis, suivi, toutes les 3 s) ne comptent pas : une page restee ouverte
+    # sur une autre machine ne lui vole pas les validations.
+    if msg.get("methode") != "GET" or msg.get("chemin") in ("/", "/index.html"):
+        pont_v2.noter_appareil_actif(cid)
     rid = uuid.uuid4().hex[:16]
     _requetes_interface[rid] = {"cid": cid, "id": msg["id"], "t": time.time()}
     try:

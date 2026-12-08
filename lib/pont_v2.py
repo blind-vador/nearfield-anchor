@@ -447,6 +447,18 @@ def ouvrir_enveloppe(enveloppe, de):
 
 VALIDATION_SEC = 240        # temps laisse a l'humain pour lire et valider
 _validations = {}           # id de la demande -> {"cid", "evenement", "reponse"}
+_appareil_actif = [None]    # (cid, instant) de l'appareil d'interface ou l'humain a agi en dernier
+
+
+def noter_appareil_actif(cid):
+    """L'humain vient d'agir depuis cet appareil d'interface (une action, pas une lecture automatique de la
+    page) : c'est la qu'il est, c'est la qu'il signera ses prochaines validations."""
+    _appareil_actif[0] = (cid, time.time())
+
+
+def appareil_actif():
+    a = _appareil_actif[0]
+    return a[0] if a else None
 
 
 def humains():
@@ -515,9 +527,12 @@ def _demander(sujet, charge, delai):
     connus = humains()
     fiches = compagnon.trusted()
     machines = [(hid, h) for hid, h in connus.items() if h.get("machine") in _sessions]
-    # L'application Prismaforge (role interface) d'abord : son dialogue est fait pour le
-    # lecteur d'ecran ; le dialogue systeme du pont nearfield ne sert que faute de mieux.
-    machines.sort(key=lambda m: (fiches.get(m[1]["machine"]) or {}).get("role") != "interface")
+    # L'appareil ou l'humain a agi en dernier d'abord : il signe sur la machine devant laquelle il
+    # est, pas sur une autre du parc. Puis l'application Prismaforge (role interface) : son dialogue
+    # est fait pour le lecteur d'ecran ; le dialogue systeme du pont nearfield ne sert que faute de mieux.
+    actif = appareil_actif()
+    machines.sort(key=lambda m: (m[1]["machine"] != actif,
+                                 (fiches.get(m[1]["machine"]) or {}).get("role") != "interface"))
     if not machines:
         raise np_.ErreurPont("aucun appareil avec une cle humaine n'est connecte")
     hid, h = machines[0]
