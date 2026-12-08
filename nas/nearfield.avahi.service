@@ -1,0 +1,16 @@
+<?xml version="1.0" standalone='no'?>
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<!-- Annonce du Pi nearfield sur le reseau local (mDNS), posee par install.sh dans
+     /etc/avahi/services/. Lue par bridge/decouverte.py : l'assistant d'installation d'une
+     machine compagne trouve ainsi le Pi, le partage du NAS et le dossier du pont.
+     Simple proposition : la confiance vient de l'appairage, pas de cette annonce. -->
+<service-group>
+  <name replace-wildcards="yes">nearfield anchor (%h)</name>
+  <service>
+    <type>_nearfield._tcp</type>
+    <port>47812</port>
+    <txt-record>v=2</txt-record>
+    <txt-record>partage=server</txt-record>
+    <txt-record>dossier=server/nearfield-anchor-bridge</txt-record>
+  </service>
+</service-group>

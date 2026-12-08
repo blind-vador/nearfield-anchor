@@ -27,12 +27,17 @@ echo "-- dependances (conda-forge) --"
 "$CONDA" install -y -q -p "$ENV" -c conda-forge cmake make pkg-config rtl-sdr libsndfile \
     portaudio liquid-dsp nlohmann_json meson ninja glib libxml2 zlib codec2 >/dev/null
 
-SDK="$(xcrun --show-sdk-path)"
+SDKF=""   # aussi sous Linux (moteur WSL d un PC Windows, 2026-12-04) : pas de kit Apple
+LIBEXT=so
+if [ "$(uname)" = "Darwin" ]; then
+    SDKF="-DCMAKE_OSX_SYSROOT=$(xcrun --show-sdk-path)"
+    LIBEXT=dylib
+fi
 export PATH="$ENV/bin:$PATH"
 export PKG_CONFIG_PATH="$ENV/lib/pkgconfig:$ENV/share/pkgconfig"
 # CMAKE_POLICY_VERSION_MINIMUM : les versions du Pi (2016-2022) declarent un CMake
 # trop ancien pour CMake 4 ; on garde leur code tel quel.
-COMMUN="-DCMAKE_OSX_SYSROOT=$SDK -DCMAKE_PREFIX_PATH=$ENV -DCMAKE_INSTALL_PREFIX=$ENV -DCMAKE_INSTALL_RPATH=$ENV/lib -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5"
+COMMUN="$SDKF -DCMAKE_PREFIX_PATH=$ENV -DCMAKE_INSTALL_PREFIX=$ENV -DCMAKE_INSTALL_RPATH=$ENV/lib -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5"
 
 cloner() {  # depot, version (etiquette ou commit), dossier
     git clone --quiet "$1" "$BUILD/$3"
@@ -53,7 +58,17 @@ fi
 if ! fait direwolf; then
     echo "-- direwolf 1.6 --"
     cloner https://github.com/wb2osz/direwolf.git 1.6 direwolf
-    cmake_installer direwolf "-DUNITTEST=OFF"
+    if [ "$(uname)" = "Linux" ]; then
+        # glibc 2.38+ (Ubuntu 24.04) declare strlcpy : direwolf 1.6 le redefinit en macro avant de lire
+        # string.h. On fait lire string.h d'abord (verifie 2026-12-04, moteur WSL ; le Pi a la glibc 2.36).
+        # Et seulement l'executable : son installation complete ecrit une regle udev dans /etc (droits root).
+        CFLAGS="-include string.h" cmake -S "$BUILD/direwolf" -B "$BUILD/direwolf/build" $COMMUN -DUNITTEST=OFF \
+            > "$BUILD/direwolf.cmake.log" 2>&1 || { tail -20 "$BUILD/direwolf.cmake.log"; exit 1; }
+        cmake --build "$BUILD/direwolf/build" -j4 >/dev/null
+        install -m 755 "$BUILD/direwolf/build/src/direwolf" "$ENV/bin/direwolf"
+    else
+        cmake_installer direwolf "-DUNITTEST=OFF"
+    fi
 fi
 
 if ! fait rtl_433; then
@@ -89,7 +104,7 @@ if ! fait dumpvdl2 || ! fait acarsdec; then
 fi
 
 RN="$DEST/decodeurs/rnnoise_lib"
-if [ ! -f "$RN/librnnoise.dylib" ] || [ "$REFAIRE" = "--refaire" ]; then
+if [ ! -f "$RN/librnnoise.$LIBEXT" ] || [ "$REFAIRE" = "--refaire" ]; then
     echo "-- RNNoise (pyrnnoise, comme le Pi) --"
     git clone --quiet --recursive https://github.com/pengzhendong/pyrnnoise.git "$BUILD/pyrnnoise"
     git -C "$BUILD/pyrnnoise" checkout --quiet fe603b2   # celle du Pi (compile le 2026-10-29)
@@ -100,11 +115,11 @@ if [ ! -f "$RN/librnnoise.dylib" ] || [ "$REFAIRE" = "--refaire" ]; then
         && curl -fsSL -o modele.tar.gz "https://media.xiph.org/rnnoise/models/rnnoise_data-$empreinte.tar.gz" \
         && [ "$(shasum -a 256 modele.tar.gz | cut -d' ' -f1)" = "$empreinte" ] \
         && tar xomf modele.tar.gz) || { echo "modele RNNoise : telechargement ou empreinte invalide"; exit 1; }
-    cmake -S "$BUILD/pyrnnoise" -B "$BUILD/pyrnnoise/build" -DCMAKE_OSX_SYSROOT="$SDK" \
+    cmake -S "$BUILD/pyrnnoise" -B "$BUILD/pyrnnoise/build" $SDKF \
         -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="-O3" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 >/dev/null
     make -C "$BUILD/pyrnnoise/build" -j4 >/dev/null
     mkdir -p "$RN"
-    cp "$BUILD"/pyrnnoise/build/librnnoise.dylib "$RN/"
+    cp "$BUILD"/pyrnnoise/build/librnnoise.$LIBEXT "$RN/"
 fi
 
 if [ ! -x "$PY/bin/python" ] || [ "$REFAIRE" = "--refaire" ]; then
@@ -118,7 +133,7 @@ if [ ! -x "$WH/build/bin/whisper-cli" ] || [ "$REFAIRE" = "--refaire" ]; then
     echo "-- whisper.cpp v1.8.2 + modele small (transcription du soir) --"
     [ -d "$WH/.git" ] || git clone --quiet https://github.com/ggml-org/whisper.cpp.git "$WH"
     git -C "$WH" checkout --quiet v1.8.2
-    cmake -S "$WH" -B "$WH/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_SYSROOT="$SDK" >/dev/null
+    cmake -S "$WH" -B "$WH/build" -DCMAKE_BUILD_TYPE=Release $SDKF >/dev/null
     cmake --build "$WH/build" -j4 --target whisper-cli >/dev/null
     (cd "$WH" && bash models/download-ggml-model.sh small >/dev/null)
 fi
@@ -127,5 +142,5 @@ echo "-- verification --"
 for b in multimon-ng direwolf rtl_433 redsea acarsdec dumpvdl2 freedv_rx; do
     [ -x "$ENV/bin/$b" ] && echo "  $b : ok" || echo "  $b : ABSENT"
 done
-[ -f "$RN/librnnoise.dylib" ] && echo "  RNNoise : ok" || echo "  RNNoise : ABSENT"
+[ -f "$RN/librnnoise.$LIBEXT" ] && echo "  RNNoise : ok" || echo "  RNNoise : ABSENT"
 "$PY/bin/python" -c "import sstv, numpy; print('  Python decodeurs : ok (numpy', numpy.__version__, ')')"

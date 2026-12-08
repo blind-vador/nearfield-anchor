@@ -18,12 +18,17 @@
 # Ailleurs : python3 ~/.nearfield-bridge/nearfield_bridge.py appairage, en
 # meme temps que la commande "appairage" sur la console du Pi.
 # Desinstaller : bash installer.sh --retirer
+# Moteur seul : bash installer.sh --moteur -- fichiers et decodeurs, sans service ni appairage :
+# la distribution WSL "nearfield" d'un PC Windows (moteur_wsl.ps1), a qui le pont Windows confie
+# les travaux (plateforme_windows.py, delegation).
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
 DEST="$HOME/.nearfield-bridge"
 BUILD="$DEST/build"
 PY="$(command -v python3)"
 LABEL="local.nearfield.bridge"
+MOTEUR=""
+[ "$1" = "--moteur" ] && MOTEUR=1
 
 if [ "$1" = "--retirer" ]; then
     if [ "$(uname)" = "Darwin" ]; then
@@ -45,7 +50,7 @@ echo "-- module compagnon : fichiers --"
 mkdir -p "$DEST/bin" "$BUILD"
 cp "$HERE/nearfield_bridge.py" "$HERE/meteor.py" "$HERE/pont_protocole.py" "$HERE/puissance.py" "$HERE/juges_radio.py" "$HERE/tetra_neo.py" "$HERE/lora_decode.py" "$HERE/decrire_images.py" "$HERE/whisper_radio.py" "$HERE/examen_mac.py" "$HERE/tickets_partages.py" "$HERE/cles_reception.py" \
     "$HERE/voix_piper.py" "$HERE/voix_piper_worker.py" "$HERE/numerique_neo.py" "$HERE/iq_fanout.py" \
-    "$HERE/iq_reduit.py" "$HERE/travaux_externes.py" "$HERE/voix_neurale.py" "$DEST/"
+    "$HERE/iq_reduit.py" "$HERE/travaux_externes.py" "$HERE/voix_neurale.py" "$HERE/pont_v2_traduction.py" "$HERE/banc_demod.py" "$DEST/"
 # Decodeurs Python du scanner (2026-11-01) : les memes qu'au Pi (lib/), pour que
 # Pi et compagne rendent les memes verdicts ; RNNoise compile a part (dylib).
 mkdir -p "$DEST/decodeurs/rnnoise_lib"
@@ -55,9 +60,37 @@ cp "$HERE/../lib/asn_dsc.py" "$HERE/../lib/ffsk_pro.py" "$HERE/../lib/sstv_veill
 cp "$HERE/../lib/rnnoise_lib/rnnoise.py" "$HERE/../lib/rnnoise_lib/__init__.py" "$DEST/decodeurs/rnnoise_lib/"
 
 echo "-- numpy, cryptography, cmake --"
-"$PY" -m pip install --user --quiet --upgrade numpy cryptography cmake
+PIP_USER="--user"
+if [ "$(uname)" != "Darwin" ]; then
+    # Python du systeme protege (PEP 668 : Debian 12, Ubuntu 24.04) : environnement dedie.
+    [ -x "$DEST/venv/bin/python" ] || python3 -m venv "$DEST/venv"
+    PY="$DEST/venv/bin/python"
+    PIP_USER=""
+fi
+"$PY" -m pip install $PIP_USER --quiet --upgrade numpy cryptography cmake
 CMAKE="$(command -v cmake || true)"
+[ -z "$CMAKE" ] && [ -x "$DEST/venv/bin/cmake" ] && CMAKE="$DEST/venv/bin/cmake"
 [ -z "$CMAKE" ] && CMAKE="$("$PY" -c 'import site,os;print(os.path.join(site.USER_BASE,"bin","cmake"))')"
+
+echo "-- module v2 nearfield_pont (protocole v2 : Noise, puce) --"
+# Compile depuis pont/python si Rust est la (pont/LISEZMOI.md) ; sans lui, le pont reste en v1.
+RCARGO="$HOME/.cargo/bin/cargo"
+if [ -n "$MOTEUR" ]; then
+    echo "   (moteur : le protocole est tenu par le pont Windows)"
+elif ! "$PY" -c "import nearfield_pont" 2>/dev/null || [ -n "${NEARFIELD_PONT_NEUF:-}" ]; then
+    if [ -x "$RCARGO" ]; then
+        MVENV="$HOME/.cache/venv-maturin"
+        { [ -x "$MVENV/bin/maturin" ] || { "$PY" -m venv "$MVENV" && "$MVENV/bin/pip" install -q 'maturin>=1.5,<2'; }; } \
+        && rm -rf "$BUILD/roues" \
+        && (cd "$HERE/../pont/python" && PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR="$HOME/.cache/cible-pont-py" \
+            "$MVENV/bin/maturin" build --release --quiet --interpreter "$PY" --out "$BUILD/roues") \
+        && "$PY" -m pip install $PIP_USER --quiet --force-reinstall --no-deps "$BUILD"/roues/nearfield_pont-*.whl \
+        || echo "!! compilation de nearfield_pont echouee"
+    else
+        echo "!! Rust absent (~/.cargo/bin/cargo) : protocole v2 inactif, le pont reste en v1"
+    fi
+fi
+[ -n "$MOTEUR" ] || "$PY" -c "import nearfield_pont; print('nearfield_pont : pret')" 2>/dev/null || echo "!! nearfield_pont absent : v1 seulement"
 
 echo "-- meteor_demod / meteor_decode --"
 EXTRA="-DCMAKE_BUILD_TYPE=Release"
@@ -71,6 +104,8 @@ if [ "$(uname)" = "Darwin" ]; then
     # Pas le mode Release : ses options visent les processeurs ARM du Pi
     # (-mfpu), refusees par clang sur Apple Silicon.
     EXTRA="-DCMAKE_OSX_SYSROOT=$SDK -DCMAKE_BUILD_TYPE=Mac -DCMAKE_C_FLAGS=-O3"
+elif [ "$(uname -m)" = "x86_64" ]; then
+    EXTRA="-DCMAKE_BUILD_TYPE=Generique -DCMAKE_C_FLAGS=-O3"  # idem sur PC : -mfpu est propre a ARM
 fi
 for d in meteor_demod meteor_decode; do
     if [ ! -x "$DEST/bin/$d" ]; then
@@ -167,6 +202,12 @@ if [ "$(uname)" = "Darwin" ]; then
         fi
     fi
     "$ENCLAVE" disponible && echo "Secure Enclave : prete" || echo "Secure Enclave : absente (cle logicielle)"
+fi
+
+if [ -n "$MOTEUR" ]; then
+    echo "-- moteur pret : capacites --"
+    "$PY" "$DEST/nearfield_bridge.py" moteur-capacites
+    exit 0
 fi
 
 echo "-- service --"

@@ -121,6 +121,12 @@ def _borne(v, lo=0.0, hi=1.0):
 
 
 def charge():
+    if sys.platform == "win32":  # pas de moyenne de charge : part occupee du processeur
+        try:
+            import plateforme_windows
+            return plateforme_windows.charge_processeur()
+        except (ImportError, OSError):
+            return 0.0
     try:
         return _borne(os.getloadavg()[0] / coeurs(), 0.0, 4.0)
     except OSError:
@@ -143,6 +149,8 @@ def chaleur():
         except (OSError, subprocess.TimeoutExpired):
             pass
         return _borne(facteur), None
+    if sys.platform == "win32":  # pas de sonde lisible sans droits : le mini-test trahit un processeur bride
+        return 1.0, None
     try:
         with open("/sys/class/thermal/thermal_zone0/temp") as f:
             t = int(f.read()) / 1000
@@ -152,6 +160,12 @@ def chaleur():
 
 
 def memoire_libre_mo():
+    if sys.platform == "win32":
+        try:
+            import plateforme_windows
+            return plateforme_windows.memoire_libre_mo()
+        except (ImportError, OSError):
+            return None
     try:
         if sys.platform == "darwin":
             out = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=5).stdout

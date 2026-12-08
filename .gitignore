@@ -13,3 +13,4 @@ config/credentials.py
 # Artefact de build RNNoise (compile par install.sh, jamais commite)
 lib/rnnoise_lib/*.so
 lib/rnnoise_lib/*.dylib
+bridge/diffusion.json

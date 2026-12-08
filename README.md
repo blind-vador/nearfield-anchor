@@ -268,12 +268,67 @@ statistiques, suppression, pause. Les images des satellites meteo ne sont
 ecoutees que si une machine compagne est appairee. Details : ROADMAP.md,
 section du 2026-10-01 sur le pont.
 
+### Assistant d'installation d'une machine compagne
+
+Le plus simple, sur n'importe quel systeme : `installer-compagne.cmd` (double-clic sous Windows)
+ou `bash installer-compagne.sh` (Mac, Linux), a la racine du depot. Une question a la fois,
+lue telle quelle par NVDA, VoiceOver ou Orca ; il dit ce qu'il trouve et demande avant d'agir :
+
+1. **le Pi**, cherche sur le reseau local par mDNS (`bridge/decouverte.py`) : le Pi annonce
+   `_nearfield._tcp` (`nas/nearfield.avahi.service`, pose par `install.sh`) ; un Pi plus ancien
+   est reconnu a son partage Samba et a son port v2 ouvert ; sinon on tape son nom ;
+2. **le partage du NAS**, monte pour revenir tout seul : mot de passe dans le Gestionnaire
+   d'identification et lecteur reseau persistant (Windows), trousseau et element d'ouverture de
+   session (Mac), ligne `/etc/fstab` montee a la demande en SMB3 chiffre (Linux) ; le dossier du
+   pont trouve est note dans `~/.nearfield-bridge/partage.txt`, lu par le pont et par la coquille
+   Prismaforge ;
+3. **les outils** : Rust, outils C++ de Visual Studio, outils de developpement d'Apple, paquets
+   de compilation (proposes, installes seulement sur un oui) ;
+4. **le pont compagnon** (`bridge/installer.ps1` ou `bridge/installer.sh`) ;
+5. **la puce et la cle humaine** : TPM ou Secure Enclave, Windows Hello (PIN, lecteur
+   d'empreinte) ou Touch ID ;
+6. **l'application Prismaforge**, si son depot est a cote de celui-ci (`../prismaforge`) ;
+7. **l'appairage**, devant la console du Pi, puis la cle humaine.
+
+On peut le relancer autant de fois qu'on veut ; `--verifier` fait l'etat des lieux sans rien
+changer. La decouverte n'est qu'une proposition : la confiance vient du code d'appairage tape sur
+le clavier du Pi.
+
+### PC Windows (10 ou 11)
+
+`powershell -ExecutionPolicy Bypass -File bridge\installer.ps1` (sans droits administrateur ;
+`-Retirer` pour desinstaller). Il faut Python 3.9 ou plus, et Rust pour compiler le module v2.
+L'installeur pose le pont dans `%USERPROFILE%\.nearfield-bridge` (lisible par ce compte seul),
+la tache planifiee « Nearfield Bridge » (le service, a l'ouverture de session) et le raccourci
+« Nearfield Bridge » du Bureau : un menu numerote lu par NVDA (etat, appairage, cle humaine,
+oubli d'un pont, pause). Les questions de l'appairage et des validations s'ouvrent dans des
+boites de dialogue de Windows (« Non », refuser, par defaut). Ce qui differe du Mac est dans
+`bridge/plateforme_windows.py`. Le partage du NAS est celui de `partage.txt` (assistant), sinon
+`NEARFIELD_PARTAGE`, `\\deepspace9.local\server`, puis `S:`.
+
+**Moteur Linux des decodeurs** : `bridge\moteur_wsl.ps1` (propose par l'assistant ; sans droits
+administrateur si WSL 2 est la) cree la distribution WSL `nearfield` et y lance
+`installer.sh --moteur` : GNU Radio et gr-lora_sdr, meteor, dsd-fme, dsd-neo, les decodeurs du
+scanner, whisper.cpp et Piper, aux memes versions que sur le Pi et le Mac. Le pont Windows garde le
+protocole, les cles du TPM et les signatures ; il confie au moteur les travaux `lora`, `meteor`,
+`voix`, `radio_juges`, `whisper` et le decodage en direct `tetra` / `numerique` / `banc`
+(`plateforme_windows.py`, section moteur). Le partage du NAS y est monte par drvfs avec le mot de
+passe enregistre dans Windows ; les capacites du moteur sont relues toutes les 6 heures. Pas encore
+sous Windows : la description d'images (MLX, Apple seulement), les tickets partages et l'examen
+des prises.
+
+**Voix de Windows** a la place de `say` : `tools/pf-voix` (construit par `installer.ps1`, sans rien
+telecharger) fait parler les voix OneCore de Windows (en francais : Hortense, Julie, Paul ; d'autres
+s'ajoutent dans Parametres, Heure et langue, Voix). Meme protocole que le Mac : capacite et liste
+`voix_mac` au battement, message `dire`, son PCM 16 bits mono a 22 050 Hz ; le Pi n'a rien a changer.
+
 ### Cles dans la puce, cle humaine (protocole v2)
 
 - **Identite des machines** : sur un Mac, elle est gardee par la Secure Enclave
   (`bridge/pf_enclave.swift`, construit par l'installateur) ; une machine deja appairee
   avec une cle logicielle y passe toute seule au renouvellement suivant de son certificat,
-  sans nouvel appairage. Sous Linux avec un TPM 2.0, `tools/pf-tpm`. Sans puce (Raspberry
+  sans nouvel appairage. Sous Linux avec un TPM 2.0, `tools/pf-tpm`. Sous Windows, le TPM par
+  CNG, `tools/pf-cng` (et la cle humaine par Windows Hello). Sans puce (Raspberry
   Pi), la cle reste dans un fichier 0600 : c'est le repli prevu.
 - **Cle humaine** : `python3 ~/.nearfield-bridge/nearfield_bridge.py humain` cree, dans la
   Secure Enclave du Mac, une cle qui exige Touch ID ou le mot de passe de la session a

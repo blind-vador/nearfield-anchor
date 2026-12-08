@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Module compagnon de nearfield anchor : une machine plus puissante (Mac,
-PC Linux) fait les calculs lourds a la place du Raspberry Pi.
+PC Linux, PC Windows) fait les calculs lourds a la place du Raspberry Pi.
+Sous Windows, ce qui differe (dialogues, service, veille) est dans plateforme_windows.py.
 
 Un "pont" relie cette machine a un Pi. Elle garde une paire de cles Ed25519
 (~/.nearfield-bridge/cle.pem) ; a l'appairage elle echange sa cle publique
@@ -20,7 +21,8 @@ Commandes (utilisees par l'application Nearfield Bridge, ou a la main) :
   ponts                   liste des ponts (id, tabulation, description)
   oublier <pi>            supprime le pont avec ce Pi (le Pi est prevenu)
   humain                  cree la cle humaine dans la Secure Enclave (Touch ID ou mot
-                          de passe a chaque validation) et l'annonce aux Pi en v2
+                          de passe a chaque validation ; sous Windows : Windows Hello)
+                          et l'annonce aux Pi en v2
   service-pause / service-reprise / service-etat
 
 Compatible Python 3.9 (celui d'Apple).
@@ -44,13 +46,17 @@ sys.path.insert(0, HERE)
 import pont_protocole as proto  # noqa: E402
 import travaux_externes  # noqa: E402
 
+WINDOWS = sys.platform == "win32"
+if WINDOWS:
+    import plateforme_windows as pw  # noqa: E402
+
 try:  # protocole v2 (module Rust pont/python) : inactif s'il manque
     import nearfield_pont as pont2  # noqa: E402
     import pont_v2_traduction as trad  # noqa: E402
 except ImportError:
     pont2 = trad = None
 
-HOME = os.path.expanduser("~/.nearfield-bridge")
+HOME = os.path.normpath(os.path.expanduser("~/.nearfield-bridge"))
 CONFIG = os.path.join(HOME, "config.json")
 KEY_PATH = os.path.join(HOME, "cle.pem")
 BRIDGES = os.path.join(HOME, "ponts")
@@ -63,6 +69,15 @@ PLIST = os.path.expanduser("~/Library/LaunchAgents/%s.plist" % LABEL)
 SHARE_GUESSES = ["/Volumes/server/server/nearfield-anchor-bridge",  # Mac
                  "/mnt/server/server/nearfield-anchor-bridge",      # Linux
                  "/media/nas/nd1/server/nearfield-anchor-bridge"]   # le Pi lui-meme (essais)
+if WINDOWS:  # partage « server » du NAS (= /media/nas/nd1) : chemin reseau, puis lecteur S: s'il est monte
+    SHARE_GUESSES = ([os.environ["NEARFIELD_PARTAGE"]] if os.environ.get("NEARFIELD_PARTAGE") else []) + [
+        r"\\deepspace9.local\server\server\nearfield-anchor-bridge",
+        r"S:\server\nearfield-anchor-bridge"]
+try:  # dossier du pont choisi par l'assistant d'installation (bridge/assistant.py) : essaye en premier
+    with open(os.path.join(HOME, "partage.txt"), encoding="utf-8") as _f:
+        SHARE_GUESSES = [l.strip() for l in _f if l.strip()][:1] + SHARE_GUESSES
+except OSError:
+    pass
 BEAT_SEC = 30
 RELANCE_V2_SEC = (60, 900)  # session v2 tombee ou refusee : nouvelle migration (certificat neuf), puis on retente
 SCAN_SEC = 30  # etait 300 : decrire_images restait bloque
@@ -76,7 +91,11 @@ RECONNECT_SEC = (10, 120)
 EXTERNES = os.path.join(HOME, "externes")    # <nom>.json : programmes installes a part (travaux_externes.py)
 V2_DIR = os.path.join(HOME, "v2")            # identite.puce|pem (cle v2), ponts/<pi>.json (cle v2 du Pi epinglee)
 PUCE = os.path.join(HOME, "bin", "pf-enclave")  # Secure Enclave (bridge/pf_enclave.swift, construit par installer.sh)
-HUMAIN = os.path.join(V2_DIR, "humain.puce")    # cle humaine : Touch ID ou mot de passe a CHAQUE signature
+if WINDOWS:  # TPM et Windows Hello (tools/pf-cng, construit par bridge/installer.ps1)
+    PUCE = os.path.join(HOME, "bin", "pf-cng.exe")
+HUMAIN = os.path.join(V2_DIR, "humain.puce")    # cle humaine : Touch ID / mot de passe (Mac), Windows Hello, a CHAQUE signature
+APPAREIL = "ce PC" if WINDOWS else "ce Mac"
+PUCE_NOM = "le TPM et Windows Hello" if WINDOWS else "la Secure Enclave"
 ANNONCES_HUMAIN = os.path.join(V2_DIR, "humain-annonces")  # <pi>.json : objet "humain" signe, a remettre au Pi
 CERT_MI_VIE_SEC = 6 * 3600  # certificat v2 de 12 h : renouvele a mi-vie, dans la session
 
@@ -225,6 +244,8 @@ def capabilities():
             caps.append("banc")
     except Exception:
         pass
+    if WINDOWS:  # decodeurs du moteur Linux (distribution WSL "nearfield", 2026-12-04)
+        caps += [c for c in pw.moteur_capacites() if c not in caps]
     try:  # travaux externes (2026-11-17) : logiciels installes a part, ex. agents de Prismaforge
         caps += [c for c in travaux_externes.capacites(EXTERNES) if c not in caps]
     except Exception:
@@ -347,6 +368,8 @@ def _tickets_boucle():
 # 16 bits mono a SAY_RATE Hz, en base64), puis "son_fin". Aucun port a ouvrir :
 # tout passe par la connexion que le Mac a deja etablie vers le Pi.
 SAY = "/usr/bin/say"
+# Sous Windows : les voix de Windows par pf-voix (tools/pf-voix, 2026-12-04), meme protocole (« voix_mac »).
+VOIX_WINDOWS = os.path.join(HOME, "bin", "pf-voix.exe")
 SAY_RATE = 22050
 SAY_CHUNK = 36000          # octets PCM par message (ligne < MAX_LINE une fois en base64)
 # Jusqu'a quand une voix de cette machine se fait entendre sur le Pi (2026-12-01) : les logiciels de la machine qui
@@ -361,7 +384,12 @@ _mac_voices = {"t": 0, "liste": []}
 
 
 def mac_voices():
-    """Noms des voix macOS en francais installees (liste relue toutes les heures)."""
+    """Noms des voix macOS en francais installees (liste relue toutes les heures). Sous Windows : celles de
+    Windows (Hortense, Julie, Paul...)."""
+    if WINDOWS:
+        if time.time() - _mac_voices["t"] > 3600:
+            _mac_voices.update(t=time.time(), liste=pw.voix_windows(VOIX_WINDOWS))
+        return _mac_voices["liste"]
     if not os.access(SAY, os.X_OK):
         return []
     if time.time() - _mac_voices["t"] > 3600:
@@ -440,10 +468,13 @@ def say_to_pi(link, msg):
     tmp = tempfile.mkdtemp(prefix="voix_mac_")
     try:
         src, wav = os.path.join(tmp, "texte.txt"), os.path.join(tmp, "son.wav")
-        with open(src, "w", encoding="utf-8") as f:
-            f.write(text)
-        subprocess.run([SAY, "-v", voice, "-r", _say_rate(msg.get("debit")), "-f", src, "-o", wav,
-                        "--data-format=LEI16@%d" % SAY_RATE], capture_output=True, timeout=60)
+        if WINDOWS:
+            pw.dire(VOIX_WINDOWS, voice, text, int(_say_rate(msg.get("debit"))) / float(SAY_WPM), wav, SAY_RATE)
+        else:
+            with open(src, "w", encoding="utf-8") as f:
+                f.write(text)
+            subprocess.run([SAY, "-v", voice, "-r", _say_rate(msg.get("debit")), "-f", src, "-o", wav,
+                            "--data-format=LEI16@%d" % SAY_RATE], capture_output=True, timeout=60)
         with wave.open(wav) as w:
             if w.getnchannels() != 1 or w.getsampwidth() != 2:
                 raise ValueError("format inattendu")
@@ -548,6 +579,13 @@ def personnage_to_pi(link, msg):
 TETRA_CHUNK = 36000        # octets PCM par message (ligne < MAX_LINE une fois en base64)
 
 
+def _decoder(module, *args, **kwargs):
+    """decoder() de tetra_neo / numerique_neo : ici, ou par le moteur Linux sous Windows (dsd-neo y tourne)."""
+    if WINDOWS:
+        return pw.appel_moteur(module.__name__, "decoder", args, kwargs)
+    return module.decoder(*args, **kwargs)
+
+
 def tetra_to_pi(link, msg):
     import base64
     import wave
@@ -556,9 +594,8 @@ def tetra_to_pi(link, msg):
     if not rid:
         return
     try:
-        res = tetra_neo.decoder(msg["host"], msg["port"], msg["freq_hz"], msg.get("gain", 32),
-                                msg.get("secondes", 12), ppm=msg.get("ppm", 0),
-                                max_seconds=msg.get("max_secondes"))
+        res = _decoder(tetra_neo, msg["host"], msg["port"], msg["freq_hz"], msg.get("gain", 32),
+                       msg.get("secondes", 12), ppm=msg.get("ppm", 0), max_seconds=msg.get("max_secondes"))
     except Exception as exc:
         link.send({"type": "tetra_resultat", "reponse_a": rid, "ok": False, "erreur": repr(exc)[:200]})
         return
@@ -615,10 +652,10 @@ def numerique_to_pi(link, msg):
     if not rid:
         return
     try:
-        res = numerique_neo.decoder(msg["host"], msg["port"], msg["freq_hz"], msg.get("gain", 32),
-                                    msg.get("secondes", 8), ppm=msg.get("ppm", 0),
-                                    max_seconds=msg.get("max_secondes"), mode=msg.get("mode", "-fa"),
-                                    banc=bool(msg.get("banc")), modes_seul=msg.get("modes"))
+        res = _decoder(numerique_neo, msg["host"], msg["port"], msg["freq_hz"], msg.get("gain", 32),
+                       msg.get("secondes", 8), ppm=msg.get("ppm", 0),
+                       max_seconds=msg.get("max_secondes"), mode=msg.get("mode", "-fa"),
+                       banc=bool(msg.get("banc")), modes_seul=msg.get("modes"))
     except Exception as exc:
         link.send({"type": "numerique_resultat", "reponse_a": rid, "ok": False, "erreur": repr(exc)[:200]})
         return
@@ -700,6 +737,13 @@ def session_state():
     ecran verrouille ou non, et depuis combien de secondes personne n'a touche
     clavier ni souris. Lu par ioreg : le Python des outils de developpement n'a
     pas PyObjC. Un changement de verrouillage est note au journal du pont."""
+    if WINDOWS:
+        state = pw.etat_session()
+        if "verrouille" in state and _last_locked.get("v") != state["verrouille"]:
+            if "v" in _last_locked:
+                log("poste %s" % ("verrouille" if state["verrouille"] else "deverrouille"))
+            _last_locked["v"] = state["verrouille"]
+        return state
     import plistlib
     state = {}
     try:
@@ -771,6 +815,8 @@ def etats_externes():
 def network_identity():
     """(adresse materielle, [ips]) de l'interface de la route par defaut."""
     iface, mac, ips = None, None, []
+    if WINDOWS:
+        return pw.identite_reseau()
     try:
         if sys.platform == "darwin":
             out = subprocess.run(["route", "-n", "get", "default"], capture_output=True, text=True).stdout
@@ -809,6 +855,8 @@ def find_share(card=None):
 
 def _mount_url(path):
     """URL smb:// du partage qui contient path (pour le remonter apres la veille)."""
+    if WINDOWS:  # \\serveur\partage : Windows le rouvre tout seul avec le mot de passe enregistre
+        return pw.racine_partage(path)
     try:
         out = subprocess.run(["mount"], capture_output=True, text=True).stdout
     except OSError:
@@ -884,6 +932,9 @@ def _ask(question, wait_while):
     """Question Oui / Non dans un dialogue systeme (langue du systeme, lu par
     VoiceOver). Le dialogue est ferme tout seul si wait_while() rend False
     (l'autre machine a deja tranche) : rend "Oui", "Non" ou None."""
+    if WINDOWS:
+        r = pw.oui_non("Appairage nearfield", question, continuer=wait_while)
+        return None if r is None else ("Oui" if r else "Non")
     script = ('activate\ndisplay dialog %s with title "Appairage" buttons {"Non", "Oui"} default button "Oui"'
               % json.dumps(question, ensure_ascii=False))
     proc = subprocess.Popen(["osascript", "-e", _francais(script)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -1516,6 +1567,10 @@ def _texte_validation(sujet, charge):
 
 def _dialogue_validation(texte, bouton="Valider"):
     """Dialogue systeme lu par VoiceOver ; « Refuser » par defaut. Rend True si `bouton`."""
+    if WINDOWS:  # boite Oui / Non lue par NVDA ; « Non » (refuser) par defaut, abandon au bout du delai
+        return bool(pw.oui_non("nearfield : validation",
+                               "%s\n\nOui : %s. Non : refuser." % (texte, bouton.lower()),
+                               defaut_non=True, delai_s=VALIDATION_DIALOGUE_SEC))
     script = ('activate\ndisplay dialog %s with title "nearfield : validation" buttons {"Refuser", %s} '
               'default button "Refuser" cancel button "Refuser" with icon caution giving up after %d'
               % (json.dumps(texte, ensure_ascii=False), json.dumps(bouton, ensure_ascii=False),
@@ -1540,6 +1595,9 @@ def _choisir_arbitrage(texte, options):
     if not _dialogue_validation(texte, "Trancher"):
         return None
     libelles = [CHOIX_ARBITRAGE.get(o, o) for o in options]
+    if WINDOWS:
+        i = pw.choisir("nearfield : arbitrage", libelles, delai_s=VALIDATION_DIALOGUE_SEC)
+        return None if i is None else options[i]
     script = ('activate\nset r to choose from list %s with title "nearfield : arbitrage" with prompt '
               '"Que décides-tu ?" OK button name "Choisir" cancel button name "Annuler"\n'
               'if r is false then return ""\nreturn item 1 of r'
@@ -1560,7 +1618,7 @@ def valider_humain(parc, sujet, charge):
     Touch ID ou mot de passe, demande par macOS). Rend l'objet "validation"."""
     prog = _programme_puce()
     if not prog or not os.path.exists(HUMAIN):
-        raise RuntimeError("pas de cle humaine sur ce Mac (commande « humain » du pont)")
+        raise RuntimeError("pas de cle humaine sur %s (commande « humain » du pont)" % APPAREIL)
     if not isinstance(sujet, str) or not re.fullmatch(r"[a-z0-9_-]{1,64}", sujet):
         raise RuntimeError("sujet de validation invalide")
     with _verrou_validation:  # une question a la fois
@@ -1586,7 +1644,8 @@ def humain_creer():
         return "ERREUR", "Module nearfield_pont absent."
     prog = _programme_puce()
     if not prog or not pont2.Coffre.puce_disponible(prog):
-        return "ERREUR", "Pas de Secure Enclave utilisable (programme pf-enclave absent ?)."
+        return "ERREUR", ("Pas de TPM ni de Windows Hello utilisables (programme pf-cng absent ?)." if WINDOWS
+                          else "Pas de Secure Enclave utilisable (programme pf-enclave absent ?).")
     os.makedirs(V2_DIR, mode=0o700, exist_ok=True)
     try:
         humain = (pont2.Coffre.ouvrir_dans_la_puce(prog, HUMAIN, True) if os.path.exists(HUMAIN)
@@ -1597,8 +1656,9 @@ def humain_creer():
             if not nom.endswith(".json") or not epingle:
                 continue
             objet = humain.signer_objet({"type": "humain", "parc": epingle["parc"], "id": "humain-" + humain.id,
-                                         "identite": humain.cle_publique(), "nom": config().get("nom", "Mac")},
-                                        "enregistrer la clé humaine de ce Mac pour nearfield")
+                                         "identite": humain.cle_publique(),
+                                         "nom": config().get("nom", "PC" if WINDOWS else "Mac")},
+                                        "enregistrer la clé humaine de %s pour nearfield" % APPAREIL)
             os.makedirs(ANNONCES_HUMAIN, mode=0o700, exist_ok=True)
             _write(os.path.join(ANNONCES_HUMAIN, nom), {"objet": objet, "t": time.time()})
             pis.append(nom[:-5])
@@ -1607,12 +1667,19 @@ def humain_creer():
     if not pis:
         return "ERREUR", "Clé humaine créée (%s), mais aucun Pi en v2 à qui l'annoncer." % humain.id
     _wake_service()
-    return "OK", ("Clé humaine %s prête, dans la Secure Enclave. Elle sera annoncée à %s à la prochaine "
-                  "connexion du service." % (humain.id, ", ".join(pis)))
+    return "OK", ("Clé humaine %s prête, %s. Elle sera annoncée à %s à la prochaine "
+                  "connexion du service." % (humain.id, "protégée par Windows Hello" if WINDOWS
+                                             else "dans la Secure Enclave", ", ".join(pis)))
 
 
 def _wake_service():
     """Relance le service pour qu'il remette tout de suite l'annonce (sinon : prochaine session)."""
+    if WINDOWS:
+        try:
+            pw.service_relancer()
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        return
     try:
         subprocess.run(["launchctl", "kickstart", "-k", "gui/%d/%s" % (os.getuid(), LABEL)],
                        capture_output=True, timeout=20)
@@ -2004,6 +2071,8 @@ def _requeue_interrupted():
 
 
 def _process(job, folder, pi=None):
+    if WINDOWS and job.get("type") in pw.TRAVAUX_MOTEUR:  # calcule par le moteur Linux (WSL)
+        return pw.travail_moteur(job, folder)
     if job.get("type") == "lora":
         return _lora(job, folder)
     if job.get("type") == "meteor":
@@ -2059,9 +2128,11 @@ def _work(pi, fast):
         update_stats(pi, en_cours=job_id)
         started = time.time()
         # Empeche la veille pendant le calcul (sans toucher aux reglages du Mac).
-        awake = None
+        awake = eveil = None
         if sys.platform == "darwin" and not fast:
             awake = subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])
+        elif WINDOWS and not fast:
+            eveil = pw.Eveil().__enter__()
         try:
             state, outputs, message = _process(job, folder, pi)
         except Exception:
@@ -2070,6 +2141,8 @@ def _work(pi, fast):
         finally:
             if awake:
                 awake.terminate()
+            if eveil:
+                eveil.__exit__(None, None, None)
         duration = round(time.time() - started)
         conf = config()
         if empreinte:
@@ -2180,6 +2253,8 @@ def _duration(sec):
 
 
 def service_running():
+    if WINDOWS:
+        return pw.service_actif()
     if sys.platform == "darwin":
         out = subprocess.run(["launchctl", "list"], capture_output=True, text=True).stdout
         return LABEL in out
@@ -2226,7 +2301,10 @@ def bridges_list():
 
 
 def service_control(action):
-    if sys.platform == "darwin":
+    if WINDOWS:
+        pw.service_pause() if action == "pause" else pw.service_reprise()
+        time.sleep(2)
+    elif sys.platform == "darwin":
         subprocess.run(["launchctl", "unload" if action == "pause" else "load", PLIST],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else:
@@ -2246,6 +2324,10 @@ def _print(result):
 
 if __name__ == "__main__":
     command = sys.argv[1] if len(sys.argv) > 1 else "etat"
+    if WINDOWS and os.environ.get("CLAUDECODE") and command in ("appairage", "appairage-attendre", "humain"):
+        # L'application Claude du Store isole AppData : une cle CNG creee d'ici serait invisible du service.
+        print("Lancé depuis l'application Claude (AppData isolé) : passe par le raccourci « Nearfield Bridge ».")
+        sys.exit(2)
     if command == "service":
         service()
     elif command == "etat":
@@ -2266,6 +2348,19 @@ if __name__ == "__main__":
         sys.exit(_print(service_control(command.split("-")[1])))
     elif command == "service-etat":
         print("actif" if service_running() else "en pause")
+    # Moteur (distribution WSL d'un PC Windows) : le pont Windows y fait calculer ce que Windows ne sait pas.
+    # Entree JSON sur stdin ; la reponse est la derniere ligne, prefixee MOTEUR: (les modules impriment aussi).
+    elif command == "moteur-capacites":
+        print("MOTEUR:" + json.dumps(capabilities()))
+    elif command == "moteur-travail" and len(sys.argv) > 2:
+        print("MOTEUR:" + json.dumps(list(_process(json.load(sys.stdin), sys.argv[2]))))
+    elif command == "moteur-appel":
+        appel = json.load(sys.stdin)
+        if (appel.get("module"), appel.get("fonction")) not in (("tetra_neo", "decoder"), ("numerique_neo", "decoder")):
+            sys.exit("appel refuse")
+        import importlib
+        fonction = getattr(importlib.import_module(appel["module"]), appel["fonction"])
+        print("MOTEUR:" + json.dumps(fonction(*appel.get("args", []), **appel.get("kwargs", {})), default=str))
     else:
         print(__doc__)
         sys.exit(2)
