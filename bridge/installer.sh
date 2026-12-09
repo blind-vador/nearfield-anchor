@@ -316,7 +316,12 @@ if [ "$(uname)" = "Darwin" ]; then
     echo "$APP_STAMP" > "$APP/Contents/Resources/source.sha1"
     codesign --force --deep -s - "$APP" 2>/dev/null || true  # signature locale refaite apres modification
     fi
-    ln -sfn "$HOME/Applications/Nearfield Bridge.app" "$HOME/Desktop/Nearfield Bridge"
+    # Lance par la mise a jour automatique (launchd), macOS (TCC) refuse l'ecriture sur le bureau : raccourci
+    # refait seulement s'il ne mene pas a l'application, et son refus n'arrete pas l'installation.
+    if [ "$(readlink "$HOME/Desktop/Nearfield Bridge" 2>/dev/null)" != "$HOME/Applications/Nearfield Bridge.app" ]; then
+        ln -sfn "$HOME/Applications/Nearfield Bridge.app" "$HOME/Desktop/Nearfield Bridge" 2>/dev/null \
+            || echo "!! raccourci du bureau non pose (refuse par macOS) : relancer installer.sh depuis le Terminal"
+    fi
     echo "Ouvre « Nearfield Bridge » sur le bureau pour créer un pont."
 else
     echo "Pour l'appairage : python3 $DEST/nearfield_bridge.py appairage"
