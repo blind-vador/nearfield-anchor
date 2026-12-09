@@ -153,6 +153,8 @@ def _annoncer(texte, son="journal_entree"):
         return
     if texte:
         print(f"[extensions] {texte}", flush=True)
+    if not son:
+        return
     try:
         import sons
         sons.jouer(son, superpose=True)   # un bip ne fait pas la queue derriere une parole en attente
@@ -160,10 +162,21 @@ def _annoncer(texte, son="journal_entree"):
         print(f"[extensions] son {son} : {exc!r}", flush=True)
 
 
-def _valider(sujet, charge, quoi):
-    """Validation humaine annoncee sur le Pi (« le Mac te demande… ») puis demandee."""
-    _annoncer(_dire("extensions.validation_demandee", quoi=quoi), "validation_attente")
-    return pont_v2.demander_validation(sujet, charge)
+def _valider(sujet, charge, quoi, son_signe="validation_signee"):
+    """Validation humaine demandee a l'appareil. Le Pi sonne quand elle est SIGNEE, pas quand la fenetre s'ouvre
+    (2026-12-09 : le son jouait des l'ouverture de la fenetre de validation, avant Windows Hello) ; son_signe=None
+    quand un autre son suit aussitot (ticket lance, extension enrolee)."""
+    _annoncer(_dire("extensions.validation_demandee", quoi=quoi), None)
+    validation = pont_v2.demander_validation(sujet, charge)
+    if son_signe and ANNONCES:
+        try:   # l'appelant la verifie lui-meme : ici, seulement pour savoir s'il faut sonner
+            signee = np_.verifier_validation(validation, validation_cle(validation), pont_v2.parc(),
+                                             charge) == "accepte"
+        except Exception:  # noqa: BLE001
+            signee = False
+        if signee:
+            _annoncer(None, son_signe)
+    return validation
 
 
 def _dossier(*parts):
@@ -416,7 +429,7 @@ def _valider_bloc(tid, b):
     validation = None
     if pb["mode"] == "strict" or b["mode"] == "strict":
         quoi = _dire("extensions.bloc_quoi", titre=b.get("titre", tid), parent=pb.get("titre", ""))
-        validation = _valider("ticket", b, quoi)
+        validation = _valider("ticket", b, quoi, son_signe=None)
         if np_.verifier_validation(validation, validation_cle(validation), pont_v2.parc(), b) != "accepte":
             raise Refus("bloc refuse par l'humain")
     ticket = np_.emettre_sous_ticket(pont_v2.coffre(), b, parent, validation, _humaines())
@@ -446,7 +459,7 @@ def ticket_valider(cx, req):
             _annoncer(_dire("extensions.ticket_emis", titre=b.get("titre", tid)), "ticket_lance")
         return {"ticket": ticket}
     try:
-        validation = _valider("ticket", b, _dire("extensions.ticket_quoi", titre=b.get("titre", tid)))
+        validation = _valider("ticket", b, _dire("extensions.ticket_quoi", titre=b.get("titre", tid)), son_signe=None)
         if np_.verifier_validation(validation, validation_cle(validation), pont_v2.parc(), b) != "accepte":
             raise Refus("ticket refuse par l'humain")
     except (Refus, np_.ErreurPont) as exc:
@@ -586,8 +599,9 @@ def _arbitrer(tid, n, entree, lever=False):
                   "points": d.get("points") or [], "impact": d.get("impact") or ""}
         try:
             _annoncer(_dire("extensions.validation_demandee",
-                            quoi=_dire("extensions.arbitrage_quoi", titre=charge["titre"])), "validation_attente")
+                            quoi=_dire("extensions.arbitrage_quoi", titre=charge["titre"])), None)
             validation, choix = pont_v2.demander_arbitrage(charge, ARBITRAGES)
+            _annoncer(None, "validation_signee")   # le son quand l'arbitrage est signe, pas a l'ouverture
         except np_.ErreurPont as exc:
             _evenement("arbitrage", ticket=tid, choix=None, raison=str(exc))
             print(f"[extensions] arbitrage de {tid} non donne : {exc}", flush=True)
@@ -1378,7 +1392,7 @@ def _enroler(cx, msg):
     try:
         charge = {"type": "extension", "parc": pont_v2.parc(), "id": "extension-" + nom, "nom": nom,
                   "identite": identite, "capacites": sorted(set(caps)), "empreinte": eid}
-        validation = _valider("extension", charge, _dire("extensions.extension_quoi", nom=nom))
+        validation = _valider("extension", charge, _dire("extensions.extension_quoi", nom=nom), son_signe=None)
         if np_.verifier_validation(validation, validation_cle(validation), pont_v2.parc(), charge) != "accepte":
             raise Refus("enrolement refuse par l'humain")
         with _verrou:

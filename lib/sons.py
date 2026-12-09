@@ -116,7 +116,9 @@ SONS = {
     "appairage_reussi": "prismaforge/appairage_reussi.mp3",
     "appairage_erreur": "prismaforge/appairage_erreur.mp3",   # code faux, ou pas encore de code
     "appairage_annule": "prismaforge/appairage_annule.mp3",   # Echap, delai depasse, refus
-    "validation_attente": "prismaforge/validation_attente.mp3",  # une validation t'attend sur ton appareil
+    "validation_attente": "prismaforge/validation_attente.mp3",  # (plus joue a l'ouverture de la fenetre : 2026-12-09)
+    # Une validation vient d'etre SIGNEE sur l'appareil (Touch ID, Windows Hello) : le meme son, a ce moment-la.
+    "validation_signee": "prismaforge/validation_attente.mp3",
     "ticket_lance": "prismaforge/ticket_lance.mp3",
     "ticket_arrete": "prismaforge/ticket_arrete.mp3",
     "journal_entree": "prismaforge/journal_entree.mp3",       # nouvelle entree de journal d'un ticket
