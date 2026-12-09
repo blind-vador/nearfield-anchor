@@ -63,6 +63,12 @@ PROFONDEUR_ETAT = 5
 MAX_LISTE_ETAT = 200
 MAX_TEXTE_ETAT = 2000
 
+# Windows : le service du pont tourne sans console (pythonw) ; un programme console qu'il lance sans
+# CREATE_NO_WINDOW ouvre une fenetre (Windows Terminal quand il est le terminal par defaut), qui prend le focus
+# et fait parler le lecteur d'ecran. Vu le 2026-12-09 : la sonde --etat de Prismaforge, une fois par minute.
+SANS_FENETRE = 0x08000000 if sys.platform == "win32" else 0
+_fenetre = {"creationflags": SANS_FENETRE} if SANS_FENETRE else {}
+
 _cache = {"t": 0.0, "externes": []}
 _etats = {"t": 0.0, "etats": {}}
 _verrou = threading.Lock()
@@ -102,7 +108,7 @@ def declarations(dossier):
 def _sonder(argv):
     try:
         r = subprocess.run(argv + ["--capacites"], capture_output=True, text=True, timeout=30,
-                           env=environnement(), stdin=subprocess.DEVNULL)
+                           env=environnement(), stdin=subprocess.DEVNULL, **_fenetre)
         caps = json.loads(r.stdout or "[]") if r.returncode == 0 else []
     except (OSError, subprocess.TimeoutExpired, ValueError):
         return []
@@ -139,7 +145,7 @@ def _borne(v, prof=0):
 def _etat(argv):
     try:
         r = subprocess.run(argv + ["--etat"], capture_output=True, text=True, timeout=20,
-                           env=environnement(), stdin=subprocess.DEVNULL)
+                           env=environnement(), stdin=subprocess.DEVNULL, **_fenetre)
         if r.returncode != 0 or len(r.stdout.encode()) > MAX_ETAT:
             return None
         e = json.loads(r.stdout)
@@ -171,7 +177,7 @@ def etats(dossier):
 def _preavis(argv, preavis, delai):
     try:
         r = subprocess.run(argv + ["--preavis"], input=json.dumps(preavis), capture_output=True, text=True,
-                           timeout=delai, env=environnement())
+                           timeout=delai, env=environnement(), **_fenetre)
     except subprocess.TimeoutExpired:
         return False, None
     except OSError:
@@ -227,7 +233,8 @@ def executer(externe, job, dossier, relayer, journal=print):
     """Lance le programme sur ce travail : (etat, sorties, message), comme les autres
     traitements du pont. relayer(etape, phrase, pourcentage) envoie la progression."""
     windows = sys.platform == "win32"
-    groupe = {"creationflags": 0x00000200} if windows else {"start_new_session": True}  # CREATE_NEW_PROCESS_GROUP
+    # CREATE_NEW_PROCESS_GROUP, et pas de console (voir SANS_FENETRE) : les commandes de l'agent en heritent
+    groupe = {"creationflags": 0x00000200 | SANS_FENETRE} if windows else {"start_new_session": True}
     p = subprocess.Popen(externe["programme"] + ["--travail", dossier], stdin=subprocess.PIPE,
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
                          env=environnement(), cwd=dossier, **groupe)  # UTF-8 : aussi sous Windows

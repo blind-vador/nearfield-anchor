@@ -1672,6 +1672,78 @@ def humain_creer():
                                              else "dans la Secure Enclave", ", ".join(pis)))
 
 
+# --- cle humaine sous Windows : geste a chaque signature (2026-12-09) ---------------------------------------
+# pf-cng ne posait pas le drapeau « NgcCacheType » avant le 2026-12-09 : Windows Hello gardait le geste en cache
+# et signait ensuite sans rien demander (signature rendue en 0,1 s). Une cle creee depuis porte « geste » dans sa
+# poignee ; une plus ancienne est a recreer (le Pi ne garde qu'une cle humaine par machine : la nouvelle remplace).
+
+def _puce_commande(prog, *args):
+    flags = {"creationflags": pw.SANS_FENETRE} if WINDOWS else {}
+    return subprocess.run([prog] + list(args), capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          timeout=60, stdin=subprocess.DEVNULL, **flags)
+
+
+def puce_sait(prog, quoi):
+    """Vrai si ce programme de puce sait faire « quoi » (pf-cng : geste, supprimer)."""
+    try:
+        r = _puce_commande(prog, "sait")
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 0 and quoi in r.stdout.split()
+
+
+def puce_poignee_geste(poignee):
+    """Vrai si la cle de cette poignee exige le geste a chaque signature (Windows), None sans poignee."""
+    try:
+        with open(os.path.join(poignee, "cle.txt"), encoding="utf-8") as f:
+            return "geste" in [ligne.strip() for ligne in f.read().split("\n")[2:]]
+    except OSError:
+        return None
+
+
+def puce_supprimer(prog, poignee):
+    """Efface une cle de la puce (Windows) et sa poignee ; rend (ok, message)."""
+    try:
+        r = _puce_commande(prog, "supprimer", poignee)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, str(exc)
+    return r.returncode == 0, (r.stderr or r.stdout).strip()
+
+
+def humain_etat():
+    """« absente », « prete », ou « sans_geste » (Windows : cle ancienne, signe sans demander le geste)."""
+    if not os.path.exists(HUMAIN):
+        return "absente"
+    if WINDOWS and not puce_poignee_geste(HUMAIN):
+        return "sans_geste"
+    return "prete"
+
+
+def humain_recreer():
+    """Remplace la cle humaine par une neuve (Windows : avec le geste a chaque signature), annoncee aux Pi ;
+    l'ancienne est effacee de Windows ensuite. Sans cle, la cree."""
+    if not os.path.exists(HUMAIN):
+        return humain_creer()
+    prog = _programme_puce()
+    if not WINDOWS or not prog:
+        return "ERREUR", "Rien à recréer sur cette machine."
+    if not puce_sait(prog, "geste"):
+        return "ERREUR", ("Le programme de la puce (pf-cng) est trop ancien pour exiger le geste : mets d'abord le "
+                          "pont à jour.")
+    ancienne = HUMAIN + ".ancienne"
+    if os.path.exists(ancienne):   # reste d'un essai interrompu
+        puce_supprimer(prog, ancienne)
+        if os.path.exists(ancienne):
+            return "ERREUR", "Une ancienne clé humaine (%s) n'a pas pu être effacée." % ancienne
+    os.replace(HUMAIN, ancienne)
+    etat, message = humain_creer()
+    if not os.path.exists(HUMAIN):   # rien de neuf : l'ancienne reprend sa place
+        os.replace(ancienne, HUMAIN)
+        return "ERREUR", message
+    ok, raison = puce_supprimer(prog, ancienne)
+    return etat, message + ("" if ok else " L'ancienne clé n'a pas pu être effacée de Windows (%s)." % raison)
+
+
 def _wake_service():
     """Relance le service pour qu'il remette tout de suite l'annonce (sinon : prochaine session)."""
     if WINDOWS:

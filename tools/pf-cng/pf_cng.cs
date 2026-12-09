@@ -5,14 +5,20 @@
 //   pf-cng creer <poignee> [--presence]    crée la clé ; affiche la clé publique (base64, SEC1 65 octets)
 //   pf-cng publique <poignee>              affiche la clé publique
 //   pf-cng signer <poignee> [--raison <t>] signe l'entrée standard (ECDSA P-256/SHA-256, r||s), base64
+// Propres à Windows, hors du protocole du crate (gestion de la clé humaine, 2026-12-09) :
+//   pf-cng sait                            affiche « geste supprimer » (ce que cette version sait faire)
+//   pf-cng supprimer <poignee>             efface la clé dans Windows, puis la poignée
 //
 // Clé de machine : « Microsoft Platform Crypto Provider », la clé privée ne quitte jamais le TPM,
 // utilisable sans interaction. Avec --presence (clé humaine, protocole-v2 §7) : « Microsoft Passport
 // Key Storage Provider », soit Windows Hello (PIN, visage ou empreinte) à CHAQUE signature ; la raison
-// est affichée par Windows dans la fenêtre de Windows Hello.
+// est affichée par Windows dans la fenêtre de Windows Hello. Le geste à chaque signature n'est exigé
+// que si la clé a été créée avec le drapeau « NgcCacheType » ; avant le 2026-12-09, pf-cng ne le
+// posait pas, et Windows Hello signait sans rien demander : ces clés anciennes sont à recréer.
 //
 // La « poignée » est un dossier (chemin absolu) qui contient `cle.txt` : le fournisseur et le nom de
-// la clé dans CNG. Elle ne contient aucun secret ; la clé n'est utilisable que sur ce PC, par ce compte.
+// la clé dans CNG, puis « geste » pour une clé humaine qui l'exige à chaque signature. Elle ne contient
+// aucun secret ; la clé n'est utilisable que sur ce PC, par ce compte.
 //
 // Compilation (sans rien télécharger, compilateur fourni avec Windows) : construire.ps1.
 using System;
@@ -26,6 +32,10 @@ static class PfCng
     const string TPM = "Microsoft Platform Crypto Provider";
     const string HELLO = "Microsoft Passport Key Storage Provider";
     const int MAX_MESSAGE = 1048576;
+    // NCRYPT_NGC_CACHE_TYPE_PROPERTY_DEPRECATED : le seul nom que le fournisseur Passport accepte a la creation
+    // (essai du 2026-12-09 : « NgcCacheTypeProperty » y est refuse, « operation non prise en charge »).
+    const string CACHE_NGC = "NgcCacheType";
+    const int GESTE_OBLIGATOIRE = 1;                   // NCRYPT_NGC_CACHE_TYPE_PROPERTY_AUTH_MANDATORY_FLAG
 
     static int Main(string[] args)
     {
@@ -49,6 +59,12 @@ static class PfCng
                     if (args.Length < 2) return Echec(64, "signer <poignee>");
                     string raison = (args.Length >= 4 && args[2] == "--raison") ? args[3] : null;
                     return Signer(args[1], raison);
+                case "sait":
+                    Console.Out.Write("geste supprimer\n");
+                    return 0;
+                case "supprimer":
+                    if (args.Length < 2) return Echec(64, "supprimer <poignee>");
+                    return Supprimer(args[1]);
                 default:
                     return Echec(64, "commande inconnue");
             }
@@ -117,8 +133,17 @@ static class PfCng
         }
         p.KeyCreationOptions = CngKeyCreationOptions.None;
         if (presence)
+        {
             p.Parameters.Add(new CngProperty("Use Context", Encoding.Unicode.GetBytes("Cle humaine nearfield\0"),
                 CngPropertyOptions.None));
+            // Sans ce drapeau, Windows Hello garde le geste en cache et signe ensuite SANS rien demander (vu le
+            // 2026-12-09 : signature rendue aussitot). NCRYPT_NGC_CACHE_TYPE_PROPERTY_AUTH_MANDATORY_FLAG : le geste
+            // (empreinte, visage, PIN) a CHAQUE signature. Ne se pose qu'a la creation.
+            p.Parameters.Add(new CngProperty(CACHE_NGC, BitConverter.GetBytes(GESTE_OBLIGATOIRE),
+                CngPropertyOptions.None));
+            IntPtr devant = GetForegroundWindow();
+            if (devant != IntPtr.Zero) p.ParentWindowHandle = devant;
+        }
         CngKey cle;
         try { cle = CngKey.Create(CngAlgorithm.ECDsaP256, nom, p); }
         catch (CryptographicException e)
@@ -133,9 +158,26 @@ static class PfCng
         using (cle)
         {
             Directory.CreateDirectory(poignee);
-            File.WriteAllText(fiche, fournisseur + "\n" + nom + "\n", new UTF8Encoding(false));
+            File.WriteAllText(fiche, fournisseur + "\n" + nom + "\n" + (presence ? "geste\n" : ""),
+                new UTF8Encoding(false));
             Sortir(Sec1(cle));
         }
+        return 0;
+    }
+
+    // Efface la clé dans Windows (si elle y est encore), puis la poignée : son seul fichier, puis le dossier
+    // (jamais un effacement récursif d'un chemin reçu).
+    static int Supprimer(string poignee)
+    {
+        string fiche = PoigneeSure(poignee);
+        if (!File.Exists(fiche)) throw new ErreurPf(2, "poignee introuvable");
+        try
+        {
+            using (CngKey cle = Ouvrir(poignee)) { cle.Delete(); }
+        }
+        catch (ErreurPf) { }   // déjà absente de Windows : seule la poignée reste à retirer
+        File.Delete(fiche);
+        Directory.Delete(poignee, false);
         return 0;
     }
 
