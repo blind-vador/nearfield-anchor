@@ -250,7 +250,19 @@ def capabilities():
         caps += [c for c in travaux_externes.capacites(EXTERNES) if c not in caps]
     except Exception:
         traceback.print_exc()
+    if len(caps) > MAX_CAPACITES_BATTEMENT:
+        # Au-dela, le module du pont refuse TOUT le battement : la machine paraitrait hors ligne. Celles du pont
+        # d'abord, celles des logiciels externes ensuite ; ce qui depasse est dit au journal.
+        if _capacites_coupees[0] != len(caps):
+            _capacites_coupees[0] = len(caps)
+            log("%d capacites, %d au plus dans un battement : sans %s" % (
+                len(caps), MAX_CAPACITES_BATTEMENT, ", ".join(caps[MAX_CAPACITES_BATTEMENT:])))
+        caps = caps[:MAX_CAPACITES_BATTEMENT]
     return caps
+
+
+MAX_CAPACITES_BATTEMENT = 64   # pont/src/messages.rs, Message::Battement
+_capacites_coupees = [0]
 
 
 # --- juges du scanner radio (2026-10-25) ---------------------------------------------

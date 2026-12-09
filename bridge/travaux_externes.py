@@ -48,6 +48,9 @@ import time
 NOM = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 NOM_SORTIE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 CACHE_SEC = 300          # les capacites se sondent au plus toutes les 5 minutes
+# Capacites d'un logiciel externe : le battement en porte 64 au plus en tout (module du pont), celles du pont d'abord
+# (une vingtaine sur le Mac) ; nearfield_bridge.capabilities borne le total.
+MAX_CAPACITES = 44
 MAX_PHRASE = 2000
 MAX_EVENEMENTS = 3000    # par travail : au-dela, plus rien n'est relaye (le travail continue)
 MAX_SECONDES = 6 * 3600
@@ -114,7 +117,11 @@ def _sonder(argv):
         return []
     if not isinstance(caps, list):
         return []
-    return sorted({c for c in caps if isinstance(c, str) and NOM.match(c)})[:32]
+    caps = sorted({c for c in caps if isinstance(c, str) and NOM.match(c)})
+    if len(caps) > MAX_CAPACITES:   # dit, pas coupe en silence (2026-12-09 : Prismaforge du Mac a 32 pile)
+        print("[%s] %s : %d capacites, %d gardees" % (time.strftime("%Y-%m-%d %H:%M:%S"), argv[-1], len(caps),
+                                                     MAX_CAPACITES), flush=True)
+    return caps[:MAX_CAPACITES]
 
 
 def externes(dossier, force=False):
