@@ -33,9 +33,18 @@ $PyW = Join-Path $Venv 'Scripts\pythonw.exe'
 
 function Etape($texte) { Write-Host "-- $texte --" }
 
+# Arrêter la tâche ne tue que le pythonw.exe du venv, un lanceur : le vrai service (pythonw.exe de Python) lui
+# survivait avec l'ancien code et le verrou du service (2026-12-09). On l'arrête aussi.
+function Arreter-Service {
+    Stop-ScheduledTask -TaskName $Tache -ErrorAction SilentlyContinue
+    Get-CimInstance Win32_Process -Filter "Name like 'python%'" |
+        Where-Object { $_.CommandLine -like '*service_windows.pyw*' } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+
 if ($Retirer) {
     Etape 'retrait du module compagnon'
-    Stop-ScheduledTask -TaskName $Tache -ErrorAction SilentlyContinue
+    Arreter-Service
     Unregister-ScheduledTask -TaskName $Tache -Confirm:$false -ErrorAction SilentlyContinue
     if (Test-Path $Py) {
         foreach ($ligne in (& $Py (Join-Path $Dest 'nearfield_bridge.py') ponts 2>$null)) {
@@ -118,7 +127,7 @@ $reglages = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
     -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) `
     -MultipleInstances IgnoreNew -Priority 7
 $titulaire = New-ScheduledTaskPrincipal -UserId $moi -LogonType Interactive -RunLevel Limited
-Stop-ScheduledTask -TaskName $Tache -ErrorAction SilentlyContinue
+Arreter-Service
 Register-ScheduledTask -TaskName $Tache -Action $action -Trigger $declencheur -Settings $reglages -Principal $titulaire `
     -Description 'Module compagnon de nearfield anchor : calculs confies par le Raspberry Pi.' -Force | Out-Null
 

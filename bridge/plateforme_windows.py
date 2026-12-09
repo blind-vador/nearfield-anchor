@@ -207,31 +207,62 @@ def _schtasks(*args):
                           creationflags=SANS_FENETRE)
 
 
+# Le service tient ce verrou tant qu'il tourne (service_windows.pyw) : c'est lui qui dit s'il tourne, pas l'etat
+# de la tache. pythonw.exe du venv n'est qu'un lanceur : il demarre le pythonw.exe de Python, qui fait le travail.
+# Arreter la tache (schtasks /End, Stop-ScheduledTask) ne tue que le lanceur : le vrai service restait orphelin,
+# avec l'ancien code et le verrou, et la tache relancee repartait aussitot (2026-12-09 : pont muet, PC « hors
+# ligne » pour le Pi, ancienne console chaque minute apres une mise a jour).
+VERROU_SERVICE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "service.verrou")
+
+
 def service_actif():
-    """Vrai si la tache tourne. Lu par PowerShell : la sortie de schtasks est traduite."""
+    """Vrai si un service tient le verrou."""
+    import msvcrt
     try:
-        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                            "(Get-ScheduledTask -TaskName '%s' -ErrorAction Stop).State" % TACHE],
-                           capture_output=True, text=True, timeout=30, creationflags=SANS_FENETRE)
-        return r.stdout.strip() == "Running"
-    except (OSError, subprocess.TimeoutExpired):
+        f = open(VERROU_SERVICE, "a+")
+    except OSError:
         return False
+    try:
+        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError:
+        return True
+    else:
+        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        return False
+    finally:
+        f.close()
+
+
+def service_arreter():
+    """Arrete la tache puis tout processus du service qui lui survit (le vrai pythonw.exe) ; attend le verrou."""
+    _schtasks("/End", "/TN", TACHE)
+    script = ("Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | "
+              "Where-Object { $_.CommandLine -like '*service_windows.pyw*' -and $_.ProcessId -ne $PID } | "
+              "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }")
+    try:
+        subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                       capture_output=True, text=True, timeout=60, creationflags=SANS_FENETRE)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    fin = time.time() + 15
+    while service_actif() and time.time() < fin:
+        time.sleep(0.5)
 
 
 def service_pause():
-    _schtasks("/End", "/TN", TACHE)
+    service_arreter()
     _schtasks("/Change", "/TN", TACHE, "/DISABLE")
 
 
 def service_reprise():
+    """Remet le service en marche ; s'il tournait deja, il est relance (nouveau code, nouvelle annonce)."""
     _schtasks("/Change", "/TN", TACHE, "/ENABLE")
-    _schtasks("/Run", "/TN", TACHE)
+    service_relancer()
 
 
 def service_relancer():
     """Relance le service (remet tout de suite une annonce), comme launchctl kickstart -k."""
-    _schtasks("/End", "/TN", TACHE)
-    time.sleep(2)
+    service_arreter()
     _schtasks("/Run", "/TN", TACHE)
 
 
