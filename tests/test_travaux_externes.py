@@ -32,7 +32,10 @@ except ImportError:
 PROGRAMME = r'''
 import json, os, sys, time
 if sys.argv[1] == "--etat":
-    print(json.dumps({"charge": 0.3, "disque_libre_go": 12.5, "liste": [1, 2]}))
+    if os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "profond")):
+        print(json.dumps({"a": {"b": {"c": {"d": {"e": {"f": 1}}}}}}))
+    else:
+        print(json.dumps({"charge": 0.3, "disque_libre_go": 12.5, "liste": [1, 2]}))
     sys.exit(0)
 if sys.argv[1] == "--capacites":
     print(json.dumps(["agent-essai", "Pas Simple", "projet-demo", 3]))
@@ -109,6 +112,15 @@ class TravauxExternes(unittest.TestCase):
         self.assertFalse(te._borne({"a": "x" * 3000}))
         self.assertFalse(te._borne({"a": [[[[[[1]]]]]]}))
         self.assertTrue(te._borne({"a": {"b": [1, "c", None, True]}}))
+
+    def test_etat_refuse_dit_pourquoi(self):
+        """Un etat hors des bornes n'est plus jete en silence : le Pi recoit la raison (2026-12-09)."""
+        open(os.path.join(self.tmp, "profond"), "w").close()
+        te._etats["t"] = 0
+        e = te.etats(self.decl)
+        self.assertEqual(list(e), ["essai"])
+        self.assertIn("hors des bornes", e["essai"]["refus"])
+        self.assertTrue(te._borne(e["essai"]))
 
     @unittest.skipUnless(np_, "module nearfield_pont absent")
     def test_battement_avec_extensions(self):

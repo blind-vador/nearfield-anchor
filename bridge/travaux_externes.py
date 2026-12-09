@@ -143,15 +143,33 @@ def _borne(v, prof=0):
 
 
 def _etat(argv):
+    """(etat, None) ou (None, raison) : un etat refuse n'est plus jete en silence (2026-12-09 : un etat trop
+    profond a prive le Pi de l'etat d'un logiciel pendant trois jours, sans une ligne au journal)."""
     try:
         r = subprocess.run(argv + ["--etat"], capture_output=True, text=True, timeout=20,
                            env=environnement(), stdin=subprocess.DEVNULL, **_fenetre)
-        if r.returncode != 0 or len(r.stdout.encode()) > MAX_ETAT:
-            return None
+    except subprocess.TimeoutExpired:
+        return None, "pas de reponse en 20 s"
+    except OSError as e:
+        return None, "lancement impossible : %s" % e
+    if r.returncode != 0:
+        return None, "code de sortie %d" % r.returncode
+    octets = len(r.stdout.encode())
+    if octets > MAX_ETAT:
+        return None, "trop long : %d octets, %d au plus" % (octets, MAX_ETAT)
+    try:
         e = json.loads(r.stdout)
-    except (OSError, subprocess.TimeoutExpired, ValueError):
-        return None
-    return e if isinstance(e, dict) and _borne(e) else None
+    except ValueError:
+        return None, "sortie qui n'est pas du JSON"
+    if not isinstance(e, dict):
+        return None, "sortie qui n'est pas un objet JSON"
+    if not _borne(e):
+        return None, ("hors des bornes du pont (profondeur %d, %d elements par liste, %d octets par texte, "
+                      "128 par cle)" % (PROFONDEUR_ETAT, MAX_LISTE_ETAT, MAX_TEXTE_ETAT))
+    return e, None
+
+
+_refus_notes = {}
 
 
 def etats(dossier):
@@ -162,9 +180,14 @@ def etats(dossier):
         _etats["t"] = time.time()
     sortie, taille = {}, 0
     for nom, argv in declarations(dossier):
-        e = _etat(argv)
+        e, raison = _etat(argv)
+        if _refus_notes.get(nom) != raison:   # une ligne au journal a chaque changement, pas chaque minute
+            _refus_notes[nom] = raison
+            print("[%s] etat de %s %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), nom,
+                                         ("refuse : " + raison) if raison else "de nouveau accepte"), flush=True)
         if e is None:
-            continue
+            # Le Pi apprend que l'etat ne vient plus, et pourquoi, au lieu de garder sans fin le dernier recu.
+            e = {"refus": raison[:200]}
         taille += len(json.dumps(e)) + len(nom) + 8
         if taille > MAX_TOTAL_ETATS:  # le module du pont refuserait tout le battement
             break
