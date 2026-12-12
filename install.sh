@@ -277,6 +277,14 @@ mkdir -p "$RADIONO_TARGET_DIR"
 # restent dans le depot, les services les atteignent par PYTHONPATH (drop-ins,
 # etape 6). On ne deploie hors du depot que ce qui n'y vit pas.
 install -D -o "$RUN_USER" -g "$RUN_USER" -m 755 "$REPO_DIR"/tools/python3-gnuradio "$RUNTIME_BASE"/bin/python3-gnuradio
+# Plusieurs cles radio (lib/recepteurs.py, commandes antennes et reanalyser) :
+# nf_rtl_index.so impose la cle de chaque cycle a dec406 et welle-cli, qui
+# ouvrent la cle sans choix d'index (LD_PRELOAD). Recompile ici a chaque
+# installation ; radio_watch le recompile aussi de lui-meme si la source change.
+sudo -u "$RUN_USER" cc -shared -fPIC -O2 -o "$RUNTIME_BASE"/bin/nf_rtl_index.so "$REPO_DIR"/tools/nf_rtl_index.c -ldl \
+    || echo "!! nf_rtl_index.so non compile -- dec406 et welle-cli ouvriront la premiere cle (index 0)"
+# Mesures des cles (une par cle, champ complet du tuner).
+install -d -o "$RUN_USER" -g "$RUN_USER" "$RUNTIME_BASE"/mesures_cles
 # Phrases de l'interface, version neutre par langue (lib/phrases.py).
 install -d -o "$RUN_USER" -g "$RUN_USER" "$RUNTIME_BASE"/phrases
 install -o "$RUN_USER" -g "$RUN_USER" -m 644 "$REPO_DIR"/phrases/*.ini "$RUNTIME_BASE"/phrases/

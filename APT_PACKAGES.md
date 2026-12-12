@@ -22,7 +22,9 @@ sudo apt-get install -y \
 - `ffmpeg` : décodage/ré-échantillonnage audio, assemblage des journaux de
   capture (`lib/radio_log.py`), lecture des sons sur le Pi (`radiono/`).
 - `rtl-sdr` + `librtlsdr-dev` : outils et bibliothèque de développement pour
-  le dongle RTL-SDR (rtl_power, rtl_fm, et compilation des outils ci-dessous).
+  le dongle RTL-SDR (rtl_power, rtl_fm, et compilation des outils ci-dessous) ;
+  rtl_test liste les cles et leur index, rtl_eeprom lit le tuner et ecrit un
+  identifiant unique dans une cle a numero de serie commun (`lib/recepteurs.py`).
 - `libjansson-dev` : sortie JSON pour `libacars`/`acarsdec` (voir plus bas).
 - `smartmontools` : `smartctl`, lu par la santé des disques (`lib/sante_disques.py`,
   `sante-disques.timer`, aide root `tools/disque-sante`). Son service `smartd`

@@ -137,6 +137,19 @@ class Reglage:
         return dire("recepteurs.raison", ici=_fr(ici), autre=self.nom(meilleure), la=_fr(autres[meilleure]))
 
 
+def reanalyser():
+    """Commande "réanalyser" : nouvelle mesure de toutes les cles branchees que
+    le scanner sait ouvrir, une a la fois ; chacune revient dans "antennes" a la
+    fin de sa mesure. Rend la phrase a dire."""
+    cles = [c for c in recepteurs.detecter() if c["prise_en_charge"]]
+    if not cles:
+        return dire("recepteurs.aucune_cle")
+    recepteurs.recenser(cles)
+    recepteurs.remesurer([c["ident"] for c in cles])
+    return dire("recepteurs.reanalyse", n=nombre(len(cles), "clé radio"),
+                minutes=10 * len(cles))
+
+
 def titre(r):
     t = dire("recepteurs.titre", n=nombre(len(r.cles), "clé radio"))
     if r.en_mesure:
@@ -146,8 +159,7 @@ def titre(r):
 
 def run(line_typed, key_source, say, out, read_line=None):
     if set(matcher.normalize(line_typed).split()) & MOTS_MESURE:
-        recepteurs.remesurer()
-        return dire("recepteurs.mesure_demandee")
+        return reanalyser()
     liste = catalogue.lire()
     if not liste:
         return dire("recepteurs.pas_de_catalogue")

@@ -311,6 +311,17 @@ class Console(Base):
         self.assertEqual(fiches[NOOELEC]["niveaux"]["pmr446"], 1)
         self.assertTrue(fiches[NOOELEC]["valide"])
 
+    def test_reanalyser(self):
+        import antennes_cmd
+        self.mesurer_deux({"aviation": 20}, {"aviation": 8})
+        self.assertEqual(recepteurs.a_mesurer(), [])
+        texte = antennes_cmd.reanalyser()
+        self.assertTrue(texte.startswith("Nouvelle mesure de 2 clés radio demandée."), texte)
+        self.assertIn("environ 20 minutes", texte)
+        self.assertEqual(recepteurs.a_mesurer(), [NOOELEC, REALTEK])
+        # niveaux valides gardes, la mesure ne met a jour que les conseils
+        self.assertEqual(antennes_cmd.run("antennes mesure", iter([]), print, print), texte)
+
     def test_echap_annule(self):
         self.mesurer_deux({"aviation": 20}, {"aviation": 8})
         avant = recepteurs.lire()["cles"][NOOELEC]["niveaux"]
