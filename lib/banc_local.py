@@ -4,6 +4,7 @@ Meme code qu'au Mac (bridge/banc_demod), meme resultat : un son par modulation,
 la preuve mesuree sur l'IQ, et le discriminateur 48 kHz qui part aux tickets, ou
 le Pi passe alors lui-meme les decodeurs numeriques. Sans ca, la premiere
 modulation qui ouvrait arretait les autres et le reste etait perdu."""
+import recepteurs  # cle radio de chaque role (2026-12-12)
 import os
 import subprocess
 import tempfile
@@ -21,7 +22,7 @@ def ecouter(freq_hz, gain, sonde_sec, max_sec):
     import banc_demod
     tmp = tempfile.mkdtemp(prefix="numerique_pi_")
     try:
-        proc = subprocess.Popen(["rtl_sdr", "-f", str(int(freq_hz + TAUX // 4)), "-s", str(TAUX), "-g", str(gain), "-"],
+        proc = subprocess.Popen(["rtl_sdr", *recepteurs.d(), "-f", str(int(freq_hz + TAUX // 4)), "-s", str(TAUX), "-g", str(gain), "-"],
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     except OSError as exc:
         return {"ok": False, "erreur": f"rtl_sdr : {exc!r}", "_tmp": tmp}

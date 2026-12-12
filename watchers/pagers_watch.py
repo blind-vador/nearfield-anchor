@@ -6,6 +6,7 @@ Une frequence du reseau par passage, en tourniquet (rtl_fm ne tient qu'une
 frequence a la fois). Messages alphanumeriques lisibles annonces (anti-
 repetition), tout est archive.
 """
+import recepteurs  # cle radio de chaque role (2026-12-12)
 import os
 import re
 import flux_tickets
@@ -97,7 +98,7 @@ def scan_window(dwell_sec=30):
     freq = FREQUENCIES_HZ[_next % len(FREQUENCIES_HZ)]
     _next += 1
     try:
-        rtl = subprocess.Popen(["rtl_fm", "-f", str(freq), "-M", "fm", "-s", str(SAMPLE_RATE), "-l", "0", "-"],
+        rtl = subprocess.Popen(["rtl_fm", *recepteurs.d(), "-f", str(freq), "-M", "fm", "-s", str(SAMPLE_RATE), "-l", "0", "-"],
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         mm = subprocess.Popen(["multimon-ng", "-a", "POCSAG512", "-a", "POCSAG1200", "-a", "POCSAG2400",
                                "-a", "FLEX", "-u", "-t", "raw", "-"],

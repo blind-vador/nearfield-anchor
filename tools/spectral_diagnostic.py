@@ -54,6 +54,18 @@ import subprocess
 import sys
 import tempfile
 
+# Cle radio du balayage (2026-12-12, lib/recepteurs.py) ; outil lance seul : repli
+# sur l'index 0 si les bibliotheques du depot ne sont pas joignables.
+_RACINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(_RACINE, "lib"), os.path.join(_RACINE, "config")]
+try:
+    import recepteurs
+except ImportError:
+    class recepteurs:  # noqa: N801
+        @staticmethod
+        def d(role="balayage"):
+            return []
+
 # rtl_power laisse parfois un descendant qui garde un pipe stdout/stderr
 # ouvert meme apres que subprocess.run() ait vu le process principal se
 # terminer (constate en session : le meme phenomene bloquait deja le
@@ -89,7 +101,7 @@ def _fine_sweep(freq_hz, half_span_hz=60_000, step_hz=500, integration_sec=1):
     os.close(fd)
     try:
         result = subprocess.run(
-            ["rtl_power", "-f", f"{low}:{high}:{step_hz}", "-i", str(integration_sec), "-1", tmp_path],
+            ["rtl_power", *recepteurs.d(), "-f", f"{low}:{high}:{step_hz}", "-i", str(integration_sec), "-1", tmp_path],
             capture_output=True, text=True, errors="replace", timeout=integration_sec + 15,
         )
         if result.returncode != 0:

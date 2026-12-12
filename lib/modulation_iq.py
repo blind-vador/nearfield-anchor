@@ -14,6 +14,7 @@ retient qu'une modulation dont le signal porte la signature physique :
   - bande occupee tres large -> FM large.
 Aucune regle par frequence (doctrine) : seulement le signal. Trop faible ou
 ambigu -> "indecis", et l'appelant ne s'autorise que sa premiere hypothese."""
+import recepteurs  # cle radio de chaque role (2026-12-12)
 import os
 import subprocess
 import tempfile
@@ -38,7 +39,7 @@ def capturer(freq_hz, gain=None):
     fd, chemin = tempfile.mkstemp(suffix=".iq")
     os.close(fd)
     try:
-        cmd = ["rtl_sdr", "-f", str(int(freq_hz + DECALAGE_HZ)), "-s", str(TAUX), "-n", str(int(TAUX * DUREE_SEC))]
+        cmd = ["rtl_sdr", *recepteurs.d(), "-f", str(int(freq_hz + DECALAGE_HZ)), "-s", str(TAUX), "-n", str(int(TAUX * DUREE_SEC))]
         if gain is not None:
             cmd += ["-g", str(gain)]
         subprocess.run(cmd + [chemin], capture_output=True, timeout=15)

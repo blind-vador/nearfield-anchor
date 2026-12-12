@@ -9,6 +9,7 @@ scanner quand un passage commence ; la cle est occupee pendant le passage.
   fm     relais FM radioamateur : le passage n'est garde au journal que si
          une voix a ete entendue (detecteur de voix du scanner).
 """
+import recepteurs  # cle radio de chaque role (2026-12-12)
 import os
 import subprocess
 import time
@@ -45,7 +46,7 @@ def _meteo(p, seconds):
               "frequences": p["frequences"], "format": "u8"}
     job_id, folder, job = compagnon.new_job("meteor", params)
     path = os.path.join(folder, "iq.u8")
-    proc = subprocess.run(["rtl_sdr", "-f", str(METEOR_CENTER_HZ), "-s", str(METEOR_RATE), "-g", "40",
+    proc = subprocess.run(["rtl_sdr", *recepteurs.d(), "-f", str(METEOR_CENTER_HZ), "-s", str(METEOR_RATE), "-g", "40",
                            "-n", str(int(seconds * METEOR_RATE)), path],
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=seconds + 60)
     if proc.returncode != 0 or not os.path.exists(path):
@@ -65,7 +66,7 @@ def _iss(p, seconds):
 def _fm(p, seconds, speech_detector):
     freq = p["frequences"][0]
     # Doppler jusqu'a +-10 kHz a 436 MHz : canal elargi a 40 kHz.
-    proc = subprocess.Popen(["rtl_fm", "-f", str(freq), "-M", "fm", "-s", "40000", "-r", str(FM_RATE),
+    proc = subprocess.Popen(["rtl_fm", *recepteurs.d(), "-f", str(freq), "-M", "fm", "-s", "40000", "-r", str(FM_RATE),
                              "-l", "0", "-E", "dc", "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     is_voice = speech_detector() if speech_detector else (lambda chunk, rate: False)
     chunk_bytes = int(FM_RATE * 2 * FM_CHUNK_SEC)

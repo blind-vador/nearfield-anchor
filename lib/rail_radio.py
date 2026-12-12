@@ -7,6 +7,7 @@ qu'un train est la. Le contenu, voix ou donnees, est chiffre. On ne
 l'ouvre pas. On dit seulement qu'un canal de cette bande montante
 s'est allume apres un silence.
 """
+import recepteurs  # cle radio de chaque role (2026-12-12)
 import json
 import os
 import subprocess
@@ -109,7 +110,7 @@ def _mesurer():
     try:
         band = f"{LOW_HZ}:{HIGH_HZ}:{STEP_HZ}"
         result = subprocess.run(
-            ["rtl_power", "-f", band, "-i", "2", "-1", path],
+            ["rtl_power", *recepteurs.d(), "-f", band, "-i", "2", "-1", path],
             capture_output=True, text=True, errors="replace", timeout=30,
         )
         if result.returncode != 0:

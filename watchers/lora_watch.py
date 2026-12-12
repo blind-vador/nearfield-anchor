@@ -19,6 +19,7 @@ annonce le message ; le Pi ne decode lui-meme que si aucune machine ne repond.
   meshtastic  869,525 MHz, largeur 250 kHz, SF11 (preset europeen LongFast)
   lora_aprs   433,775 MHz, largeur 125 kHz, SF12 (APRS LoRa des radioamateurs)
 """
+import recepteurs  # cle radio de chaque role (2026-12-12)
 import json
 import os
 import subprocess
@@ -94,7 +95,7 @@ def scan_window(dwell_sec=30):
     # -n : rtl_sdr s'arrete de lui-meme apres la fenetre (+ reglage du tuner et
     # fin d'une trame tardive) ; pas besoin de l'interrompre (2026-10-07).
     samples = int((dwell_sec + 0.25 + profile["apres_s"] + 1) * RATE)
-    proc = subprocess.Popen(["rtl_sdr", "-f", str(profile["freq"]), "-s", str(RATE), "-g", "40", "-n", str(samples), "-"],
+    proc = subprocess.Popen(["rtl_sdr", *recepteurs.d(), "-f", str(profile["freq"]), "-s", str(RATE), "-g", "40", "-n", str(samples), "-"],
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     history, run, prev, saved, best = [], 0, None, 0, 0.0
     muette = False

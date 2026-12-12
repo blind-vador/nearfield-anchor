@@ -7,6 +7,7 @@ que de 1 pas sur 255. On voyait une station au balayage et on l'ecoutait sourd.
 
 On prend le gain le plus fort qui ne sature pas, mesure a l'instant sur cette
 frequence : un emetteur voisin puissant redescend le gain tout seul."""
+import recepteurs  # cle radio de chaque role (2026-12-12)
 import os
 import subprocess
 import tempfile
@@ -26,7 +27,7 @@ def mesurer(freq_hz, gain):
     fd, chemin = tempfile.mkstemp(suffix=".iq")
     os.close(fd)
     try:
-        subprocess.run(["rtl_sdr", "-f", str(int(freq_hz + TAUX // 4)), "-s", str(TAUX), "-g", str(gain),
+        subprocess.run(["rtl_sdr", *recepteurs.d(), "-f", str(int(freq_hz + TAUX // 4)), "-s", str(TAUX), "-g", str(gain),
                         "-n", str(ECHANTILLONS), chemin], capture_output=True, timeout=6)
         brut = np.fromfile(chemin, dtype=np.uint8).astype(np.float32)
     except (OSError, subprocess.SubprocessError):

@@ -7183,3 +7183,30 @@ fichiers répond 429 à ce client (Retry-After 600 s le 2026-11-07), limite resp
   de calcul pour 10 s de voix sur le Pi.
 - Voix Google : rien de casse au 2026-11-13 (moteur, helper, annonce de gare
   simulee ; 50 a 160 annonces Google par jour dans tts_cache depuis le 2/11).
+
+## 2026-12-12 : plusieurs antennes, un role par cle (commande "antennes")
+
+- Constat : une seconde cle (Realtek generique, n° de serie 00000001, petite
+  antenne) branchee le 2026-12-07 a pris l'index 0 ; tout nearfield ouvrait
+  l'index 0, le balayage tournait donc sur la petite antenne et la Nooelec de
+  la discone (n° 22000685, index 1) ne servait plus.
+- `lib/recepteurs.py` : cles reconnues par numero de serie (sysfs), index
+  courant lu dans la liste de rtl_test (jamais `-d <serie>` : librtlsdr lit
+  "00000001" comme l'index 1 en octal). Roles balayage et capteurs, repli quand
+  une cle manque. Tous les lancements radio passent par `recepteurs.d()` /
+  `index_texte()` (rtl_fm, rtl_power, rtl_sdr, rtl_tcp, rtl_433, acarsdec,
+  dumpvdl2, dump1090, RTLSDR-Airband) ; welle-cli (DAB+) lit la cle du balayage
+  par un rtl_tcp local.
+- Cle inconnue (idee de l'utilisateur) : mesuree avec `mesure_antenne.measure`
+  (cle choisie, sans nourrir la carte de l'antenne du scanner), puis
+  proposition : balayage a la cle qui entend le plus large, capteurs a une autre
+  si elle a entendu des capteurs, et les bandes ou chacune entend le mieux.
+  Appliquee et annoncee ; la console "antennes" la valide (v) ou la change
+  (b, c), remesure (m), nomme l'antenne (n).
+- Capteurs a part : `radio_watch._capteurs_continus`, rtl_433 en boucle par
+  passes de 60 s, appairage compris ; le chien de garde du cycle ne tue plus
+  les programmes d'une autre cle ; `dongle_fige` reinitialise la cle du role
+  concerne (avant : toujours la premiere dans l'ordre USB).
+- Limites : dec406 (balises) ouvre toujours l'index 0 (le fil des capteurs fait
+  une pause pendant sa fenetre) ; l'ecoute manuelle et l'antenne en direct
+  restent sur la cle du balayage.

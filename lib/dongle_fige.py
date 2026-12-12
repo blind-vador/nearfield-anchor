@@ -130,8 +130,22 @@ def _contexte(dev):
     return ctx
 
 
-def signaler(source, detail="", sur=True):
-    """Un lecteur du dongle n'a rien recu. Rend True si on vient de le reinitialiser."""
+def _du_role(role):
+    """Nom sysfs de la cle qui tient ce role (lib/recepteurs.py, 2026-12-12 : avec
+    deux cles, trouver() rendait toujours la premiere dans l'ordre USB, meme quand
+    c'etait l'autre qui etait figee), ou None."""
+    try:
+        import recepteurs
+        aff, _index = recepteurs.courant()
+        serie = aff.get(role)
+        return next((c["usb"] for c in recepteurs.detecter() if c["serie"] == serie), None)
+    except Exception:
+        return None
+
+
+def signaler(source, detail="", sur=True, role="balayage"):
+    """Un lecteur du dongle n'a rien recu. Rend True si on vient de le reinitialiser.
+    role : la cle concernee (lib/recepteurs.py), "balayage" par defaut."""
     now = time.time()
     etat = _lire()
     if not sur:
@@ -143,7 +157,7 @@ def signaler(source, detail="", sur=True):
     if now - etat.get("derniere", 0) < REINIT_ECART_SEC:
         _ecrire(etat)
         return False
-    dev = trouver()
+    dev = _du_role(role) or trouver()
     if not dev:
         print(f"[dongle_fige] {source} : dongle introuvable, rien a reinitialiser", flush=True)
         return False

@@ -422,6 +422,9 @@ def run_command(line, key_source, last_response):
     if cmd.name == "volume":
         import volume_cmd
         return volume_cmd.run(line, key_source, voix.say, out)
+    if cmd.name == "antennes":
+        import antennes_cmd
+        return antennes_cmd.run(line, key_source, voix.say, out, read_line)
     if cmd.name == "antenne":
         import antenne_cmd
         return antenne_cmd.run(line, out, _annoncer_plus_tard, key_source, voix.say)

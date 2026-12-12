@@ -13,6 +13,7 @@ prise vocale du journal "messages" (lib/prise_vocale.py). Un vrai contenu
 dit a chaque fois, sauf une retransmission identique (REPEAT_SAME_SEC) ;
 le simple entretien de la liaison, une fois par avion et par passage.
 """
+import recepteurs  # cle radio de chaque role (2026-12-12)
 import chemins
 import json
 import os
@@ -52,7 +53,7 @@ def scan_window(dwell_sec=30):
     if binary is None:
         print("[vdl2_watch] dumpvdl2 introuvable")
         return False
-    proc = subprocess.Popen([binary, "--output", "decoded:json:file:path=-", "--rtlsdr", "0",
+    proc = subprocess.Popen([binary, "--output", "decoded:json:file:path=-", "--rtlsdr", recepteurs.index_texte(),
                              "--gain", GAIN_DB] + VDL2_FREQUENCIES,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     frames = []

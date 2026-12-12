@@ -1,3 +1,4 @@
+import recepteurs  # cle radio de chaque role (2026-12-12)
 import json
 import socket
 import subprocess
@@ -188,7 +189,7 @@ def scan_window(dwell_sec=30):
         # testant l'integration).
         proc = subprocess.Popen(
             ["acarsdec", "-e", "-j", f"127.0.0.1:{ACARS_UDP_PORT}", "-o", "0",
-             "-r", "0"] + ACARS_FREQUENCIES_MHZ,
+             "-r", recepteurs.index_texte()] + ACARS_FREQUENCIES_MHZ,
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
         )
     except FileNotFoundError:

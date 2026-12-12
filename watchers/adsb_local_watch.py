@@ -12,6 +12,7 @@ Mode S etendu (2026-10-03) : les trames brutes (port local RAW_PORT) sont
 lues pendant la fenetre ; la meteo et les dangers transmis par les avions
 sont dits au fil de l'eau (lib/modes_meteo.py).
 """
+import recepteurs  # cle radio de chaque role (2026-12-12)
 import socket
 import threading
 import json
@@ -46,7 +47,7 @@ def scan_window(dwell_sec=30):
         print("[adsb_local] dump1090-mutability introuvable")
         return False
     json_dir = tempfile.mkdtemp(prefix="dump1090_")
-    proc = subprocess.Popen([BINARY, "--device-index", "0", "--gain", "-10", "--quiet",
+    proc = subprocess.Popen([BINARY, "--device-index", recepteurs.index_texte(), "--gain", "-10", "--quiet",
                              "--write-json", json_dir, "--write-json-every", "2",
                              "--net", "--net-bind-address", "127.0.0.1", "--net-ro-port", str(RAW_PORT),
                              "--net-ri-port", "0", "--net-bi-port", "0",

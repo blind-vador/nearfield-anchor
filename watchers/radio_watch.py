@@ -1,3 +1,4 @@
+import recepteurs  # cle radio de chaque role (2026-12-12)
 import chemins
 import collections
 import math
@@ -806,7 +807,7 @@ def check_channels_relative(freqs, span_hz=25_000, margin_db=None):
                 high = int(max(groupe) + GROUPE_CANAUX_MARGE_HZ)
             band = f"{low}:{high}:{span_hz}"
             result = lecture_flux.executer(
-                ["rtl_power", "-f", band, "-i", str(SQUELCH_CHECK_INTEGRATION_SEC), "-1", tmp_path],
+                ["rtl_power", *recepteurs.d(), "-f", band, "-i", str(SQUELCH_CHECK_INTEGRATION_SEC), "-1", tmp_path],
                 capture_output=True, text=True, errors="replace", timeout=20,
             )
             if result.returncode != 0:
@@ -859,7 +860,7 @@ def sweep_band_peak_relative(low_hz, high_hz, step_hz, margin_db=None):
         os.close(fd)
         band = f"{low_hz}:{high_hz}:{step_hz}"
         result = lecture_flux.executer(
-            ["rtl_power", "-f", band, "-i", "1", "-1", tmp_path],
+            ["rtl_power", *recepteurs.d(), "-f", band, "-i", "1", "-1", tmp_path],
             capture_output=True, text=True, errors="replace", timeout=_delai_rtl_power(low_hz, high_hz),
         )
         global _rtl_power_failure_count
@@ -904,7 +905,7 @@ def sweep_band_peaks_relative(low_hz, high_hz, step_hz, margin_db=None, max_peak
         os.close(fd)
         band = f"{low_hz}:{high_hz}:{step_hz}"
         result = lecture_flux.executer(
-            ["rtl_power", "-f", band, "-i", "1", "-1", tmp_path],
+            ["rtl_power", *recepteurs.d(), "-f", band, "-i", "1", "-1", tmp_path],
             capture_output=True, text=True, errors="replace", timeout=_delai_rtl_power(low_hz, high_hz),
         )
         global _rtl_power_failure_count
@@ -1353,7 +1354,7 @@ def _dmr_search():
         fd, path = tempfile.mkstemp(suffix=".csv")
         os.close(fd)
         try:
-            run = lecture_flux.executer(["rtl_power", "-f", f"{low}:{high}:{DMR_SEARCH_STEP_HZ}", "-i", "1", "-1", path],
+            run = lecture_flux.executer(["rtl_power", *recepteurs.d(), "-f", f"{low}:{high}:{DMR_SEARCH_STEP_HZ}", "-i", "1", "-1", path],
                                  capture_output=True, timeout=_delai_rtl_power(low, high) + 30)
             all_db, bins = _read_csv_bins(path) if run.returncode == 0 else ([], [])
         except Exception as exc:
@@ -2146,7 +2147,7 @@ def stream_until_quiet(freq_hz, mode, band_label, sample_rate=22050, target=None
         # avec rtl_power (DC_SPIKE_GUARD_BINS) et confirme responsable d'un
         # sifflement aigu constant, present meme sur du bruit neutre, signale
         # par l'utilisateur sur plusieurs bandes.
-        rtl_fm_cmd = ["rtl_fm", "-f", str(int(freq_hz)), "-M", rtl_fm_mode,
+        rtl_fm_cmd = ["rtl_fm", *recepteurs.d(), "-f", str(int(freq_hz)), "-M", rtl_fm_mode,
                       "-s", "200000", "-r", str(sample_rate), "-l", "0",
                       "-E", "dc", "-E", "deemp"]
     else:
@@ -2157,7 +2158,7 @@ def stream_until_quiet(freq_hz, mode, band_label, sample_rate=22050, target=None
         # voix etouffee/brouillee (trouve en session : la voix de test PMR446
         # etait audible mais peu claire, symptome caracteristique). "-E dc"
         # garde par contre : voir commentaire ci-dessus (branche wfm).
-        rtl_fm_cmd = ["rtl_fm", "-f", str(int(freq_hz)), "-M", rtl_fm_mode,
+        rtl_fm_cmd = ["rtl_fm", *recepteurs.d(), "-f", str(int(freq_hz)), "-M", rtl_fm_mode,
                       "-s", str(sample_rate), "-l", "0", "-E", "dc"]
 
     # Prise unique (2026-10-25) : le meme flux que les decodeurs numeriques,
@@ -2724,7 +2725,8 @@ def _window_watchdog():
         name, end = _window["nom"], _window["fin"]
         if name is None or time.time() < end + WINDOW_GRACE_SEC:
             continue
-        stuck = [pid for pid in _descendants(os.getpid()) if _comm(pid).startswith(DONGLE_PROGRAMS)]
+        stuck = [pid for pid in _descendants(os.getpid())
+                 if _comm(pid).startswith(DONGLE_PROGRAMS) and not _sur_autre_cle(pid)]
         print(f"[radio_watch] fenetre {name} bloquee depuis {round(time.time() - end)} s : "
               f"arret de {len(stuck)} programme(s) radio")
         # SIGTERM d'abord (2026-12-01) : tuer net un programme en plein transfert USB
@@ -2765,6 +2767,140 @@ def _guarded(name, scan):
         finally:
             _window.update(nom=None, fin=0.0)
     return run
+
+
+# --- Plusieurs cles radio (2026-12-12, lib/recepteurs.py) ------------------------------
+# Chaque cle a son role. Le cycle ci-dessous tourne sur la cle du "balayage" ;
+# quand les capteurs ont une cle a eux, rtl_433 y tourne en continu dans un fil
+# (_capteurs_continus) et la fenetre "capteurs" sort du cycle. Une cle jamais
+# vue est mesuree (lib/mesure_antenne.py) puis ses roles sont proposes, appliques
+# et annonces ; la console "antennes" les confirme ou les change.
+CAPTEURS_CONTINU_SEC = 60     # une passe rtl_433 par frequence, en boucle
+_recepteurs = {"aff": None, "mesures": set()}
+
+
+def _capteurs_dedies():
+    try:
+        aff, _index = recepteurs.courant()
+        return recepteurs.dediee("capteurs", aff)
+    except Exception as exc:
+        print(f"[radio_watch] recepteurs illisibles : {exc!r}")
+        return False
+
+
+def _capteurs_continus():
+    """Fil : rtl_433 en continu sur la cle des capteurs, quand elle est a part.
+    L'appairage d'un capteur (console "nouveau capteur") passe aussi par elle."""
+    import capteurs_miens
+    import traceback
+    while True:
+        try:
+            aff, _index = recepteurs.courant()
+            if not recepteurs.dediee("capteurs", aff):
+                time.sleep(5)
+                continue
+            with recepteurs.verrou(aff["capteurs"]):
+                if capteurs_miens.requested():
+                    try:
+                        capteurs_watch.pairing_session()
+                    except Exception:
+                        traceback.print_exc()
+                        capteurs_miens.stop()
+                else:
+                    capteurs_watch.scan_window(dwell_sec=CAPTEURS_CONTINU_SEC, role="capteurs")
+        except Exception:
+            traceback.print_exc()
+            time.sleep(10)
+
+
+def _dire_recepteurs(texte):
+    print(f"[radio_watch] recepteurs : {texte}")
+    lock = audio_lock.acquire()
+    try:
+        speak(texte)
+    finally:
+        audio_lock.release(lock)
+
+
+def _mesurer_cle(serie, index, balayage):
+    """Mesure d'une cle (toutes les bandes du scanner, stations FM, capteurs 433)
+    puis proposition des roles quand toutes les cles presentes sont mesurees."""
+    try:
+        with recepteurs.verrou(serie):
+            print(f"[radio_watch] mesure de la cle {serie} (index {index})")
+            res = mesure_antenne.measure(BANDS, lambda name: _settings(name)["marge_detection_db"],
+                                         cle=["-d", str(index)], carte=balayage)
+        changes = recepteurs.noter_mesure(serie, res)
+        fiches = recepteurs.lire()["cles"]
+        for s, p in changes.items():
+            _dire_recepteurs(recepteurs.phrase_proposition(s, p, fiches.get(s)))
+        if changes:
+            _dire_recepteurs(dire("recepteurs.dis_antennes"))
+    except Exception as exc:
+        print(f"[radio_watch] mesure de la cle {serie} : {exc!r}")
+    finally:
+        _recepteurs["mesures"].discard(serie)
+
+
+def _recepteurs_tick():
+    """Une fois par cycle : cles branchees au registre, mesure des inconnues,
+    annonce quand un role change de cle (cle debranchee : repli)."""
+    try:
+        nouvelles = recepteurs.recenser()
+        fiches = recepteurs.lire()["cles"]
+        for serie in nouvelles:
+            _dire_recepteurs(dire("recepteurs.nouvelle_cle", nom=recepteurs.nom_parle(serie, fiches.get(serie))))
+        aff, index = recepteurs.courant(force=True)
+        avant, _recepteurs["aff"] = _recepteurs["aff"], aff
+        if avant is not None and avant != aff and aff.get("balayage"):
+            capteurs = (recepteurs.nom_parle(aff["capteurs"], fiches.get(aff["capteurs"]))
+                        if recepteurs.dediee("capteurs", aff) else dire("recepteurs.dans_le_cycle"))
+            _dire_recepteurs(dire("recepteurs.changement",
+                                  balayage=recepteurs.nom_parle(aff["balayage"], fiches.get(aff["balayage"])),
+                                  capteurs=capteurs))
+        for serie in recepteurs.a_mesurer():
+            if serie in _recepteurs["mesures"]:
+                continue
+            idx = recepteurs.index_de(serie)
+            if idx is None:
+                continue
+            _recepteurs["mesures"].add(serie)
+            if serie == aff.get("balayage"):
+                _mesurer_cle(serie, idx, True)   # la cle du cycle : mesuree entre deux fenetres
+            else:
+                threading.Thread(target=_mesurer_cle, args=(serie, idx, False), daemon=True).start()
+    except Exception as exc:
+        print(f"[radio_watch] recepteurs : {exc!r}")
+
+
+def _cle_zero_libre(scan, dwell_sec):
+    """dec406 (balises 406 MHz) ouvre toujours la premiere cle (index 0) : si
+    c'est celle des capteurs, leur fil est mis en pause le temps de la fenetre
+    (limite connue : les balises s'ecoutent alors par l'antenne de cette cle)."""
+    aff, index = recepteurs.courant()
+    serie = aff.get("capteurs")
+    if recepteurs.dediee("capteurs", aff) and index.get(serie) == 0:
+        print("[radio_watch] balises : dec406 prend l'index 0, la cle des capteurs, qui fait une pause")
+        with recepteurs.verrou(serie):
+            return scan(dwell_sec=dwell_sec)
+    return scan(dwell_sec=dwell_sec)
+
+
+def _sur_autre_cle(pid):
+    """Programme radio lance sur une autre cle que celle du balayage (fil des
+    capteurs, mesure d'une cle) : le chien de garde du cycle n'y touche pas."""
+    if pid in capteurs_watch.PIDS:
+        return True
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            args = f.read().decode(errors="replace").split("\0")
+    except OSError:
+        return False
+    if "-d" not in args:
+        return False
+    i = args.index("-d")
+    cle = args[i + 1] if i + 1 < len(args) else None
+    return cle is not None and cle != recepteurs.index_texte("balayage")
 
 
 # --- Fenetre TETRA (2026-10-26) --------------------------------------------------
@@ -2944,7 +3080,7 @@ def _tetra_manuel(manual):
     except Exception:
         host = None
     try:
-        proc = subprocess.Popen(["rtl_tcp", "-a", "0.0.0.0", "-p", str(TETRA_RTL_TCP_PORT)],
+        proc = subprocess.Popen(["rtl_tcp", *recepteurs.d(), "-a", "0.0.0.0", "-p", str(TETRA_RTL_TCP_PORT)],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except Exception as exc:
         print(f"[radio_watch] rtl_tcp (TETRA manuel) impossible : {exc!r}")
@@ -3002,7 +3138,7 @@ def _tetra_search():
         fd, path = tempfile.mkstemp(suffix=".csv")
         os.close(fd)
         try:
-            run = lecture_flux.executer(["rtl_power", "-f", f"{low}:{high}:{tetra.RASTER_HZ}", "-i", "1", "-1", path],
+            run = lecture_flux.executer(["rtl_power", *recepteurs.d(), "-f", f"{low}:{high}:{tetra.RASTER_HZ}", "-i", "1", "-1", path],
                                  capture_output=True, timeout=180)
             all_db, bins = _read_csv_bins(path) if run.returncode == 0 else ([], [])
         except Exception as exc:
@@ -3087,7 +3223,7 @@ def _tetra_window(dwell_sec=TETRA_SECONDES * 2):
     except Exception:
         host = None
     try:
-        proc = subprocess.Popen(["rtl_tcp", "-a", "0.0.0.0", "-p", str(TETRA_RTL_TCP_PORT)],
+        proc = subprocess.Popen(["rtl_tcp", *recepteurs.d(), "-a", "0.0.0.0", "-p", str(TETRA_RTL_TCP_PORT)],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except Exception as exc:
         print(f"[radio_watch] rtl_tcp (TETRA) impossible : {exc!r}")
@@ -3154,7 +3290,7 @@ DATA_SCANNERS = {name: _guarded(name, scan) for name, scan in {
     "capteurs": capteurs_watch.scan_window,
     "pagers": pagers_watch.scan_window,
     "adsb": adsb_local_watch.scan_window,
-    "balises": balises_watch.scan_window,
+    "balises": lambda dwell_sec=55: _cle_zero_libre(balises_watch.scan_window, dwell_sec),
     "sondes": sondes_watch.scan_window,
     "lora": lora_watch.scan_window,
     "dab": dab_watch.scan_window,
@@ -3347,6 +3483,8 @@ def _thermal_pause_wait(duration):
                 for name, dwell in METEO_PAUSE_WATCH:
                     if _too_hot(limit):
                         break
+                    if name == "capteurs" and _capteurs_dedies():
+                        continue  # ils ont leur cle, ecoutes en continu
                     DATA_SCANNERS[name](dwell_sec=dwell)
         time.sleep(METEO_PAUSE_TICK_SEC)
 
@@ -4337,7 +4475,7 @@ def _demod_deleguee(freq, mode, band_label, target, level_db, log_session, banc=
     print(f"[radio_watch] {freq / 1e6:.4f} MHz : Pi a {plan.get('temp_c')} C -> demod deleguee a {nom} ({mode_dsd}"
           f"{', banc AM/FM/BLU' if banc else ''})")
     try:
-        proc = subprocess.Popen(["rtl_tcp", "-a", "0.0.0.0", "-p", str(TETRA_RTL_TCP_PORT)],
+        proc = subprocess.Popen(["rtl_tcp", *recepteurs.d(), "-a", "0.0.0.0", "-p", str(TETRA_RTL_TCP_PORT)],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except Exception as exc:
         print(f"[radio_watch] rtl_tcp (offload) impossible : {exc!r}, demod locale")
@@ -5038,6 +5176,7 @@ def main():
     except Exception as exc:
         print(f"[radio_watch] vitesse illisible : {exc!r}")
     threading.Thread(target=_window_watchdog, daemon=True).start()
+    threading.Thread(target=_capteurs_continus, daemon=True).start()   # cle des capteurs a part
     airband_bridge.SPEECH_DETECTOR_FACTORY = _speech_detector  # pre-ecoute du 446 et de l'aviation
     radio_log.start_purge_scheduler()
     _publish_plages()
@@ -5283,7 +5422,7 @@ def main():
         # Appairage d'un capteur (console "nouveau capteur", 2026-10-07) : la
         # radio des capteurs ecoute 433 et 868 MHz jusqu'a la fin de la demande.
         import capteurs_miens
-        if capteurs_miens.requested():
+        if capteurs_miens.requested() and not _capteurs_dedies():  # sinon : le fil des capteurs
             meteo_locale.set_scanner_state("appairage")
             current_lock_key = "appairage"
             _window.update(nom="appairage", fin=capteurs_miens.requested() + 30)
@@ -5370,6 +5509,8 @@ def main():
         # sequence -- jamais deux ecoutes en parallele.
         _meteo_scan_if_requested()
         _satellite_pass_if_due()
+        _recepteurs_tick()
+        capteurs_a_part = _capteurs_dedies()
         try:
             plan = attention.plan_cycle(airband_bridge.AIRBAND_WINDOWS, sweep_bands)
         except Exception as exc:  # l'attention ne doit jamais arreter la veille
@@ -5386,6 +5527,8 @@ def main():
             if attention._disabled(target):
                 print(f"[radio_watch] {target} saute (mode restreint ou interet désactivé)")
                 continue
+            if kind == "data" and obj == "capteurs" and capteurs_a_part:
+                continue  # les capteurs ont leur cle, ecoutes en continu (_capteurs_continus)
             _meteo_scan_if_requested()  # la console attend son bulletin : on n'attend pas la fin du cycle
             _antenne_if_requested()
             _satellite_pass_if_due()

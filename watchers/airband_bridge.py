@@ -1,3 +1,4 @@
+import recepteurs  # cle radio de chaque role (2026-12-12)
 import chemins
 import os
 import queue
@@ -297,7 +298,7 @@ def _build_config(window):
         "devices:",
         "({",
         '  type = "rtlsdr";',
-        "  index = 0;",
+        f"  index = {recepteurs.index_texte()};",
         f"  gain = {window.get('gain', 30)};",
         f"  centerfreq = {window['centerfreq_hz'] / 1e6:.6f};",
         '  mode = "multichannel";',

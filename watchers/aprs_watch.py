@@ -14,6 +14,7 @@ Annonces (le reste est seulement archive, voir veille_donnees.archive) :
 Les derniers releves meteo sont publies pour le flash et la console
 (WX_PATH).
 """
+import recepteurs  # cle radio de chaque role (2026-12-12)
 import json
 import os
 import re
@@ -238,7 +239,7 @@ def scan_window(dwell_sec=30, freq_hz=APRS_FREQ_HZ, via=None):
             print(f"[aprs_watch] passage sur une frequence APRS d'une autre region : {freq_hz / 1e6:.3f} MHz")
     _via.update(nom=via, annonces=0)
     try:
-        rtl = subprocess.Popen(["rtl_fm", "-f", str(freq_hz), "-M", "fm", "-s", str(SAMPLE_RATE),
+        rtl = subprocess.Popen(["rtl_fm", *recepteurs.d(), "-f", str(freq_hz), "-M", "fm", "-s", str(SAMPLE_RATE),
                                 "-l", "0", "-E", "dc", "-"],
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     except FileNotFoundError:

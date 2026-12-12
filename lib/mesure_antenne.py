@@ -43,6 +43,7 @@ import tempfile
 import time
 
 import audiographe
+import recepteurs  # cle radio de chaque role (2026-12-12)
 
 REQUEST_PATH = "/tmp/radio_watch_antenne.json"
 DONE_PATH = "/tmp/radio_watch_antenne_fait.json"
@@ -124,12 +125,13 @@ def wait(asked, timeout, tick=None):
 
 # --- mesure --------------------------------------------------------------------------------
 
-def _passe(low, high, step):
-    """(niveaux, [(freq, db)]) d'une passe rtl_power, ou (None, erreur)."""
+def _passe(low, high, step, cle=None):
+    """(niveaux, [(freq, db)]) d'une passe rtl_power, ou (None, erreur).
+    cle : ["-d", index] d'une cle precise (lib/recepteurs.py) ; sinon celle du balayage."""
     fd, path = tempfile.mkstemp(suffix=".csv")
     os.close(fd)
     try:
-        r = subprocess.run(["rtl_power", "-f", f"{low}:{high}:{step}", "-i", "1", "-1", path],
+        r = subprocess.run(["rtl_power", *(recepteurs.d() if cle is None else cle), "-f", f"{low}:{high}:{step}", "-i", "1", "-1", path],
                            capture_output=True, text=True, errors="replace", timeout=120)
         if r.returncode != 0:
             err = r.stderr
@@ -181,11 +183,11 @@ def _stations_fm(bins, floor):
     return gardees
 
 
-def _ecoute_capteurs(sec=ECOUTE_CAPTEURS_SEC):
+def _ecoute_capteurs(sec=ECOUTE_CAPTEURS_SEC, cle=None):
     """Trames de capteurs decodees en direct sur 433,92 MHz : [{"modele", "id", "snr"}],
     ou None si rtl_433 n'a pas pu tourner."""
     try:
-        r = subprocess.run(["rtl_433", "-d", "0", "-f", "433.92M", "-F", "json", "-M", "level",
+        r = subprocess.run(["rtl_433", *(recepteurs.d() if cle is None else cle), "-f", "433.92M", "-F", "json", "-M", "level",
                             "-T", str(int(sec))],
                            capture_output=True, text=True, errors="replace", timeout=sec + 30)
     except (OSError, subprocess.TimeoutExpired):
@@ -203,23 +205,27 @@ def _ecoute_capteurs(sec=ECOUTE_CAPTEURS_SEC):
     return trames
 
 
-def measure(bands, seuil_extra=None):
+def measure(bands, seuil_extra=None, cle=None, carte=True):
     """bands : radio_watch.BANDS (type sweep). seuil_extra(nom) : reglage
-    "marge_detection_db" de la bande. Rend le resultat (dict, JSON)."""
+    "marge_detection_db" de la bande. Rend le resultat (dict, JSON).
+    cle : ["-d", index] d'une cle precise (lib/recepteurs.py, 2026-12-12) ;
+    carte=False : une autre cle que celle du balayage, la carte de l'antenne et
+    l'historique des mesures (celles de l'antenne du scanner) n'en sont pas nourris."""
     started = time.time()
     res = {"t": started, "bandes": [], "erreur": None, "courbes": []}
     for band in bands:
         if band.get("type") != "sweep":
             continue
-        levels, bins = _passe(band["low_hz"], band["high_hz"], band["step_hz"])
+        levels, bins = _passe(band["low_hz"], band["high_hz"], band["step_hz"], cle)
         if levels is None:
             if bins in ("cle_absente", "cle_occupee"):
                 res["erreur"] = bins
                 break
             res["bandes"].append({"nom": band["name"], "dit": band.get("name_spoken", band["name"]), "erreur": bins})
             continue
-        import carte_antenne
-        carte_antenne.noter(bins, nom=band["name"], dit=band.get("name_spoken", band["name"]))
+        if carte:
+            import carte_antenne
+            carte_antenne.noter(bins, nom=band["name"], dit=band.get("name_spoken", band["name"]))
         floor = _percentile(levels, 20)
         pic_f, pic_db = max(bins, key=lambda b: b[1])
         seuil = band.get("margin_db", 9.0) + (seuil_extra(band["name"]) if seuil_extra else 0.0)
@@ -239,16 +245,17 @@ def measure(bands, seuil_extra=None):
                 res["courbes"].append(dict(audiographe.courbe(fm_bins), nom="fm", graduation=5))
         res["bandes"].append(entry)
     if not res["erreur"]:
-        _levels, bins = _passe(*UHF_AUDIO)
-        if _levels is not None:
+        _levels, bins = _passe(*UHF_AUDIO, cle=cle)
+        if _levels is not None and carte:
             import carte_antenne
             carte_antenne.noter(bins, nom=carte_antenne.UHF["nom"], dit=carte_antenne.UHF["dit"])
             res["courbes"].append(dict(audiographe.courbe(bins), nom="uhf", graduation=10))
-        res["capteurs"] = _ecoute_capteurs()
+        res["capteurs"] = _ecoute_capteurs(cle=cle)
     res["duree"] = round(time.time() - started)
     if not res["erreur"]:
         res["verdict"] = _verdict(res)
-        _archiver(res)
+        if carte:
+            _archiver(res)
     return res
 
 

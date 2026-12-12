@@ -9,6 +9,7 @@ demodulation MPX (rtl_fm 171 kHz, sans desaccentuation) passe dans redsea
 (compile depuis les sources, voir install.sh), qui sort une ligne JSON par
 groupe RDS. Tout est archive ; on dit une station nouvelle, un RadioText
 nouveau, une annonce trafic ou une alarme (PTY 30/31)."""
+import recepteurs  # cle radio de chaque role (2026-12-12)
 import json
 import os
 import shutil
@@ -56,7 +57,7 @@ def _stations():
     os.close(fd)
     bins = []
     try:
-        subprocess.run(["rtl_power", "-f", f"{FM_BAS}:{FM_HAUT}:{FM_PAS}", "-i", "1", "-1", chemin],
+        subprocess.run(["rtl_power", *recepteurs.d(), "-f", f"{FM_BAS}:{FM_HAUT}:{FM_PAS}", "-i", "1", "-1", chemin],
                        capture_output=True, timeout=90)
         with open(chemin, encoding="utf-8") as f:
             for ligne in f:
@@ -94,7 +95,7 @@ def _stations():
 
 def _ecouter(freq, secondes):
     """Groupes RDS (dicts redsea) entendus sur freq pendant secondes."""
-    fm = subprocess.Popen(["rtl_fm", "-f", str(freq), "-M", "fm", "-l", "0", "-A", "std", "-p", "0",
+    fm = subprocess.Popen(["rtl_fm", *recepteurs.d(), "-f", str(freq), "-M", "fm", "-l", "0", "-A", "std", "-p", "0",
                            "-s", "171k", "-F", "9"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     rds = subprocess.Popen(["redsea", "-r", "171k"], stdin=fm.stdout, stdout=subprocess.PIPE,
                            stderr=subprocess.DEVNULL)

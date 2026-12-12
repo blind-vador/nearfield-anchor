@@ -9,6 +9,7 @@ une boucle d'environ CAPTURE_SEC secondes, encodee en ogg/opus (leger pour
 Gemini). Gemini n'est appele que lorsqu'un aeroport est "du" (REFRESH_SEC) :
 l'ATIS ne change qu'a chaque nouvelle lettre d'information (environ 30 min).
 """
+import recepteurs  # cle radio de chaque role (2026-12-12)
 import chemins
 import json
 import os
@@ -69,7 +70,7 @@ def capture(freq_hz, seconds=CAPTURE_SEC):
     """Enregistre une boucle AM et la rend en ogg/opus (octets), ou None."""
     from lecture_flux import arreter, lire
     samples = int((seconds + 0.3) * RATE)
-    rtl = subprocess.Popen(["rtl_fm", "-f", str(int(freq_hz)), "-M", "am", "-s", str(RATE),
+    rtl = subprocess.Popen(["rtl_fm", *recepteurs.d(), "-f", str(int(freq_hz)), "-M", "am", "-s", str(RATE),
                             "-g", "40", "-E", "dc", "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     enc = subprocess.Popen(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "s16le", "-ar", str(RATE),
                             "-ac", "1", "-i", "pipe:0", "-t", str(seconds), "-c:a", "libopus", "-b:a", "12k",

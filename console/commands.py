@@ -4,6 +4,7 @@ Pour ajouter une commande : ecrire un handler qui retourne la phrase a
 dire, puis l'ajouter a COMMANDS avec des mots-cles (correspondance
 certaine) et des phrases d'exemple (repli flou, voir matcher.py).
 """
+import recepteurs  # cle radio de chaque role (2026-12-12)
 import chemins
 import csv
 import datetime
@@ -79,7 +80,7 @@ def radio_scan():
     fd, path = tempfile.mkstemp(suffix=".csv")
     os.close(fd)
     try:
-        proc = subprocess.run(["rtl_power", "-f", FM_RANGE, "-i", "2", "-1", path],
+        proc = subprocess.run(["rtl_power", *recepteurs.d(), "-f", FM_RANGE, "-i", "2", "-1", path],
                               capture_output=True, text=True, timeout=FM_SCAN_TIMEOUT_SEC)
         if "usb_claim_interface" in proc.stderr or "Failed to open" in proc.stderr:
             return dire("commandes.antenne_occupee_veille_radio")
@@ -623,6 +624,10 @@ COMMANDS = [
             keywords=["volume", "volumes", "son plus fort", "son moins fort", "monte le son", "baisse le son",
                       "niveau sonore", "curseurs de volume", "volume general"],
             examples=["règle les volumes", "mets le volume à 60"]),
+    Command("antennes", "les clés radio branchées et le rôle de chacune : balayage ou capteurs en continu ; valider la proposition faite après la mesure d une nouvelle clé, mesurer, nommer l antenne", None,
+            keywords=["antennes", "les antennes", "cles radio", "les cles radio", "role des antennes", "roles des antennes",
+                      "deux antennes", "antennes valide", "antennes mesure", "nouvelle cle radio"],
+            examples=["quelle antenne fait le balayage", "quelle clé écoute les capteurs"]),
     Command("antenne", "mesure l'antenne : stations FM, bruit de fond, écart au seuil de détection par bande, capteurs entendus, puis audiographe ; antenne détail ; antenne son pour l audiographe actualisé de toutes les bandes ; antenne direct pour orienter l antenne à l oreille", None,
             keywords=["antenne", "mesure antenne", "mesurer l'antenne", "test antenne", "tester l'antenne", "cable antenne",
                       "puissance du signal", "niveau du signal", "force du signal", "audiographe", "antenne son",

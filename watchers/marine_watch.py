@@ -11,6 +11,7 @@ Tout est archive ; un navire est annonce a sa premiere apparition (puis au
 plus toutes les NAVIRE_REDIT_SEC), un appel ASN a chaque fois, une detresse
 avec le son d'alarme. Utile en mer comme sur les voies navigables : l'AIS
 fluvial (Rhone, Saone, Rhin...) emet sur les memes canaux."""
+import recepteurs  # cle radio de chaque role (2026-12-12)
 import os
 import re
 import shutil
@@ -42,7 +43,7 @@ _tour = [0]
 def _ecouter(freq_hz, secondes, decodeur):
     """rtl_fm sur freq_hz pendant secondes, son passe a decodeur (liste de
     commande) ; rend les lignes que le decodeur a ecrites."""
-    fm = subprocess.Popen(["rtl_fm", "-f", str(freq_hz), "-M", "fm", "-s", str(TAUX), "-l", "0", "-E", "dc"],
+    fm = subprocess.Popen(["rtl_fm", *recepteurs.d(), "-f", str(freq_hz), "-M", "fm", "-s", str(TAUX), "-l", "0", "-E", "dc"],
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     dec = subprocess.Popen(decodeur, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     copie = flux_tickets.Copie(fm.stdout, dec.stdin, TAUX)

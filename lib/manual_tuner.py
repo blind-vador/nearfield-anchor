@@ -34,6 +34,7 @@ ouverte qu'une fois (rtl_fm a 48 kHz) et son flux nourrit aussi
 Les annonces ("Reception DMR", messages decodes) passent par la console
 (EVENTS_PATH), qui parle deja en mode manuel.
 """
+import recepteurs  # cle radio de chaque role (2026-12-12)
 import audioop
 import json
 import os
@@ -192,7 +193,7 @@ class ManualStream:
             self._start_decoders(freq_hz, generation, numerique=self._numerique)
         else:
             args, in_rate = ["-M", mode, "-s", str(NARROW_RATE), "-l", "0", "-E", "dc"], NARROW_RATE
-        self._rx = subprocess.Popen(["rtl_fm", "-f", str(int(freq_hz))] + args,
+        self._rx = subprocess.Popen(["rtl_fm", *recepteurs.d(), "-f", str(int(freq_hz))] + args,
                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         threading.Thread(target=self._relay_rtl_fm, args=(self._rx, in_rate, generation), daemon=True).start()
 

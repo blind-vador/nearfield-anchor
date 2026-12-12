@@ -29,6 +29,7 @@ import time
 from datetime import datetime
 
 import capteurs_connus as connus
+import recepteurs  # cle radio de chaque role (2026-12-12)
 import veille_donnees as vd
 import voitures
 from sound_paths import RADIO_SCANER_DIR
@@ -511,7 +512,7 @@ def pairing_session():
     with open(cm.EVENTS_PATH, "w", encoding="utf-8") as f:
         f.write(json.dumps({"_debut": time.time()}) + "\n")
     try:
-        proc = subprocess.Popen(["rtl_433", "-d", "0", "-f", "433.92M", "-f", "868.3M", "-H", "20", "-F", "json",
+        proc = subprocess.Popen(["rtl_433", *recepteurs.d("capteurs"), "-f", "433.92M", "-f", "868.3M", "-H", "20", "-F", "json",
                                  "-M", "level", "-C", "si"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     except FileNotFoundError:
         print("[capteurs_watch] rtl_433 introuvable")
@@ -592,19 +593,25 @@ def _compter_fenetre(freq, trames, ecoute_ok):
         _compteur(FENETRES_VIDES, True)
 
 
-def scan_window(dwell_sec=30):
-    """Une passe rtl_433, sur la frequence suivante. Rend True si annonce."""
+PIDS = set()   # rtl_433 en cours (le chien de garde du cycle ne tue pas ceux de la cle des capteurs)
+
+
+def scan_window(dwell_sec=30, role="balayage"):
+    """Une passe rtl_433, sur la frequence suivante. Rend True si annonce.
+    role : la cle a utiliser (lib/recepteurs.py) ; "capteurs" depuis le fil
+    continu de radio_watch quand les capteurs ont leur propre cle."""
     global _next
     freq = FREQUENCIES[_next % len(FREQUENCIES)]
     _next += 1
     try:
         taux = ["-s", SAMPLE_RATES[freq]] if freq in SAMPLE_RATES else []
-        proc = subprocess.Popen(["rtl_433", "-d", "0", "-f", freq] + taux + ["-F", "json", "-M", "level",
+        proc = subprocess.Popen(["rtl_433", *recepteurs.d(role), "-f", freq] + taux + ["-F", "json", "-M", "level",
                                  "-C", "si", "-T", str(int(dwell_sec))],
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except FileNotFoundError:
         print("[capteurs_watch] rtl_433 introuvable")
         return False
+    PIDS.add(proc.pid)
     events, tpms = [], []
     erreurs = collections.deque(maxlen=12)
     reader = threading.Thread(target=_reader, args=(proc, events), daemon=True)
@@ -631,6 +638,7 @@ def scan_window(dwell_sec=30):
     finally:
         from lecture_flux import arreter
         arreter(proc, "rtl_433")
+        PIDS.discard(proc.pid)
         reader.join(timeout=2)
         while events:
             count += 1
@@ -650,7 +658,7 @@ def scan_window(dwell_sec=30):
               f"{detail}", flush=True)
         if "stalled" in detail.lower():   # dongle fige : reinitialisation USB (lib/dongle_fige.py)
             import dongle_fige
-            dongle_fige.signaler("capteurs", detail, sur=True)
+            dongle_fige.signaler("capteurs", detail, sur=True, role=role)
     if count:
         print(f"[capteurs_watch] {count} trame(s) capteurs sur {freq}")
         try:  # antenne vivante (veille_systeme : antenne muette)
@@ -658,7 +666,9 @@ def scan_window(dwell_sec=30):
                 f.write(str(time.time()))
         except OSError:
             pass
-        if not announced:  # captees sans rien a dire : un son en fin de fenetre (2026-10-23)
+        # captees sans rien a dire : un son en fin de fenetre (2026-10-23) ; pas en
+        # ecoute continue (cle des capteurs a part) : il sonnerait chaque minute.
+        if not announced and role == "balayage":
             import audio_lock
             from sound_player import play_sound_effect
             lock = audio_lock.acquire()

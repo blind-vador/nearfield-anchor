@@ -11,6 +11,7 @@ temperature mesuree, montee ou descente), eclatement du ballon, limite du
 gel mesuree (passage par zero degre pendant la montee). Le profil mesure
 est publie pour le bulletin meteo (PROFILE_PATH) ; tout est archive.
 """
+import recepteurs  # cle radio de chaque role (2026-12-12)
 import chemins
 import json
 import os
@@ -152,7 +153,7 @@ def scan_window(dwell_sec=45):
         print(f"[sondes_watch] decodeur {DECODERS[kind]} introuvable")
         return False
     freq = int(float(target["frequence"]) * 1e6)
-    rtl = subprocess.Popen(["rtl_fm", "-p", "0", "-M", "fm", "-F9", "-s", "15k", "-f", str(freq), "-"],
+    rtl = subprocess.Popen(["rtl_fm", *recepteurs.d(), "-p", "0", "-M", "fm", "-F9", "-s", "15k", "-f", str(freq), "-"],
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     sox = subprocess.Popen(["sox", "-t", "raw", "-r", "15k", "-e", "s", "-b", "16", "-c", "1", "-",
                             "-r", "48000", "-b", "8", "-t", "wav", "-", "highpass", "20"],

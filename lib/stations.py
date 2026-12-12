@@ -15,6 +15,7 @@ probable, gardee sur la carte SD du Pi.
   differentes) fait revisiter la station a chaque tour a ce moment-la.
   Utile pour les pirates : "elle emet le dimanche vers 20 heures".
 """
+import recepteurs  # cle radio de chaque role (2026-12-12)
 import chemins
 import datetime
 import fcntl
@@ -172,7 +173,7 @@ def _snapshot(freq_hz, gain=30):
     parasite au centre du tuner), jamais plus de 5 s."""
     tune = int(freq_hz + CENTER_OFFSET_HZ)
     try:
-        proc = subprocess.Popen(["rtl_sdr", "-f", str(tune), "-s", str(CENTER_RATE), "-g", str(gain),
+        proc = subprocess.Popen(["rtl_sdr", *recepteurs.d(), "-f", str(tune), "-s", str(CENTER_RATE), "-g", str(gain),
                                  "-n", str(CENTER_RATE // 2 + CENTER_SAMPLES + CENTER_RATE // 4), "-"],
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     except OSError:
