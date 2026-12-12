@@ -33,13 +33,14 @@ depuis ce dépôt (surcharges `systemd/dropins`). Les écoutes radio partagent u
 seule clé RTL-SDR : `radio_watch.py` les enchaîne dans son cycle (système
 d'attention, `lib/attention.py`), jamais en parallèle.
 
-Plusieurs clés radio (2026-12-12, `lib/recepteurs.py`) : chaque clé est reconnue
-par son numéro de série et reçoit un rôle, **balayage** (le cycle ci-dessus) ou
-**capteurs** (rtl_433 en continu, relevés en temps réel ; la fenêtre capteurs
-sort alors du cycle). Une clé inconnue est mesurée (`lib/mesure_antenne.py`),
-ses rôles et les bandes où elle entend le mieux sont proposés, appliqués et
-annoncés ; la commande de console `antennes` les valide ou les change. Clé
-débranchée : son rôle passe à une autre. Une seule clé : tout comme avant.
+Plusieurs clés radio (2026-12-12, `lib/recepteurs.py`, `lib/cibles.py`) :
+`radio-watch` supervise un cycle par clé. Chaque clé, de n'importe quel modèle de
+la famille RTL2832, reçoit un niveau de 0 (désactivé) à 5 sur chaque cible du
+scanner (bande, fenêtre). Chaque cible est écoutée par la clé de plus haut
+niveau. Une clé nouvelle reçoit un identifiant unique si son numéro de série est
+commun, puis elle est mesurée sur tout le champ de son tuner. Elle reçoit alors
+des niveaux conseillés, qui la comparent aux autres clés. La commande de console
+`antennes` les montre et les règle. Une seule clé : tout comme avant.
 
 | Service | Fichier | Rôle |
 |---|---|---|

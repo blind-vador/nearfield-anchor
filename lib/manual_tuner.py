@@ -61,7 +61,7 @@ CHUNK_MS = 200
 # Memes reglages de demodulation que stream_until_quiet() dans radio_watch.py.
 WFM_ARGS = ["-M", "wbfm", "-s", "200000", "-r", str(OUT_RATE), "-l", "0", "-E", "dc", "-E", "deemp"]
 
-DSD_TCP_PORT = 7360                 # serveur local qui nourrit dsd-fme (hors 7355 de SDR++)
+DSD_TCP_PORT = recepteurs.decaler(7360, pas=10)                # serveur local qui nourrit dsd-fme (hors 7355 de SDR++)
 # Voix decodee, un port par decodeur (le scanner utilise 23456). Il n'y en avait
 # que deux pour cinq decodeurs (2026-11-13) : M17 et NXDN ne tournaient jamais.
 DSD_UDP_PORTS = tuple(range(23460, 23470))
@@ -74,7 +74,7 @@ DIGITAL_HOLD_SEC = 1.0              # analogique coupe tant que la voix numeriqu
 SYNCHRO_HOLD_SEC = 3.0
 SYNCHRO_HOLD_STATION_SEC = 10.0
 DTMF_GAP_SEC = 1.5                  # chiffres DTMF plus rapproches : une seule annonce
-AIRBAND_UDP_PORT = 9290            # hors de la plage des fenetres (9100-9204)
+AIRBAND_UDP_PORT = recepteurs.decaler(9290, pas=1)           # hors de la plage des fenetres (9100-9204)
 AIRBAND_CONFIG = "/tmp/airband_manuel.conf"
 # Centre du tuner : jamais sur le canal (pic DC). Celui de la fenetre airband
 # qui contient la frequence quand il y en a une (eprouve en verrouillage),

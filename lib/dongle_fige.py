@@ -130,22 +130,23 @@ def _contexte(dev):
     return ctx
 
 
-def _du_role(role):
-    """Nom sysfs de la cle qui tient ce role (lib/recepteurs.py, 2026-12-12 : avec
-    deux cles, trouver() rendait toujours la premiere dans l'ordre USB, meme quand
-    c'etait l'autre qui etait figee), ou None."""
+def _ma_cle():
+    """Nom sysfs de la cle de ce cycle (lib/recepteurs.py, 2026-12-12 : avec
+    plusieurs cles, trouver() rendait toujours la premiere dans l'ordre USB, meme
+    quand c'etait une autre qui etait figee), ou None."""
     try:
         import recepteurs
-        aff, _index = recepteurs.courant()
-        serie = aff.get(role)
-        return next((c["usb"] for c in recepteurs.detecter() if c["serie"] == serie), None)
+        cles = recepteurs.detecter(SYS)
+        if len(cles) < 2:
+            return None   # une seule cle : trouver() suffit
+        ident = recepteurs.ma_cle()
+        return next((c["usb"] for c in cles if c["ident"] == ident), None)
     except Exception:
         return None
 
 
-def signaler(source, detail="", sur=True, role="balayage"):
-    """Un lecteur du dongle n'a rien recu. Rend True si on vient de le reinitialiser.
-    role : la cle concernee (lib/recepteurs.py), "balayage" par defaut."""
+def signaler(source, detail="", sur=True):
+    """Un lecteur du dongle n'a rien recu. Rend True si on vient de le reinitialiser."""
     now = time.time()
     etat = _lire()
     if not sur:
@@ -157,7 +158,7 @@ def signaler(source, detail="", sur=True, role="balayage"):
     if now - etat.get("derniere", 0) < REINIT_ECART_SEC:
         _ecrire(etat)
         return False
-    dev = _du_role(role) or trouver()
+    dev = _ma_cle() or trouver()
     if not dev:
         print(f"[dongle_fige] {source} : dongle introuvable, rien a reinitialiser", flush=True)
         return False

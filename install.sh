@@ -417,7 +417,7 @@ fi
 # refuse, IPv6 compris. Applique seulement si le reseau local est detecte et,
 # quand l'installeur tourne par SSH, si cette connexion vient bien de ce reseau
 # (sinon on se couperait). PARE_FEU=non pour ne pas l'installer.
-PORTS_TCP="22, 80, 443, 445, 1234, 47811, 47812"
+PORTS_TCP="22, 80, 443, 445, 1234-1241, 47811, 47812"   # 1234-1241 : rtl_tcp, un port par cle (lib/recepteurs.py)
 PF_DOSSIER=/etc/nearfield
 PF_IFACE="$(ip -4 route show default | awk '{print $5; exit}')"
 PF_LAN4=""; PF_LAN6=""

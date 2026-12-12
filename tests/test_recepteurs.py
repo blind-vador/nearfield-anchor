@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Plusieurs cles radio, chacune son role (lib/recepteurs.py, 2026-12-12).
-Sans materiel : sysfs et rtl_test simules. Lancer : python3 tests/test_recepteurs.py
+"""Plusieurs cles radio, un niveau par cle et par cible (lib/recepteurs.py,
+lib/cibles.py, console/antennes_cmd.py, 2026-12-12). Sans materiel : sysfs,
+rtl_test, rtl_power, rtl_433 et rtl_eeprom simules.
+Lancer : python3 tests/test_recepteurs_v2.py
 """
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import types
@@ -22,16 +25,24 @@ except ImportError:  # repli flou de la console : inutile ici
 import phrases  # noqa: E402
 phrases.BASE_DIR = os.path.join(RACINE, "phrases")
 phrases.PERSONA_DIR = tempfile.mkdtemp()
+import cibles  # noqa: E402
 import recepteurs  # noqa: E402
 
 # Ce qui est branche sur le Pi le 2026-12-12 (rtl_test) : la petite cle a l'index 0.
 RTL_TEST = """Found 2 device(s):
   0:  Realtek, RTL2838UHIDIR, SN: 00000001
   1:  Nooelec, NESDR SMArt v5, SN: 22000685
-
-No matching devices found.
 """
-NOOELEC, REALTEK = "22000685", "00000001"
+NOOELEC = "22000685"
+REALTEK = "usb-1-1.1.4.1"     # numero commun : reconnue a son port, avant d'avoir un identifiant
+
+CIBLES = cibles.construire(
+    [{"name": "aviation", "name_spoken": "aviation", "type": "sweep", "low_hz": 118_000_000, "high_hz": 137_000_000},
+     {"name": "uhf_haute", "name_spoken": "UHF haute", "type": "sweep", "low_hz": 1_500_000_000,
+      "high_hz": 1_700_000_000}],
+    [{"name": "pmr446", "name_spoken": "446 civil", "centerfreq_hz": 446_100_000,
+      "channels": [(446_006_250, 9100), (446_193_750, 9115)]}],
+    {"capteurs": "capteurs sans fil"})
 
 
 def cle(sys_dir, usb, serie, fabricant, produit, devnum="5", vid="0bda", pid="2838"):
@@ -43,9 +54,12 @@ def cle(sys_dir, usb, serie, fabricant, produit, devnum="5", vid="0bda", pid="28
             f.write(val + "\n")
 
 
-def profil(ecarts, stations=10, trames=0):
-    return {"stations_fm": stations, "trames": trames, "capteurs": trames and 2,
-            "bandes": {n: {"dit": n.replace("_", " "), "ecart": e} for n, e in ecarts.items()}}
+def mesure(forces, trames=None):
+    """Resultat de mesurer() : force (dB) par cible, None = hors du champ."""
+    return {"t": 1, "cibles": {n: ({"mesuree": False} if f is None else
+                                   {"mesuree": True, "force": f, "plancher": -40.0, "occupation": 0.0})
+                               for n, f in forces.items()},
+            "trames": trames or {}, "plages": [[24_000_000, 1_766_000_000]]}
 
 
 class Base(unittest.TestCase):
@@ -54,181 +68,254 @@ class Base(unittest.TestCase):
         self.sys = os.path.join(self.dir, "sys")
         os.makedirs(self.sys)
         cle(self.sys, "1-1.1.3.2", NOOELEC, "Nooelec", "NESDR SMArt v5", "12")
-        cle(self.sys, "1-1.1.4.1", REALTEK, "Realtek", "RTL2838UHIDIR", "13")
+        cle(self.sys, "1-1.1.4.1", "00000001", "Realtek", "RTL2838UHIDIR", "13")
         cle(self.sys, "1-1.2", "", "Genesys", "Hub", vid="05e3", pid="0610")
         cle(self.sys, "1-1.1.4.1:1.0", "", "", "")  # interface : ignoree
         self.patches = [mock.patch.object(recepteurs, "SYS", self.sys),
                         mock.patch.object(recepteurs, "RECEPTEURS", os.path.join(self.dir, "recepteurs.json")),
+                        mock.patch.object(recepteurs, "MESURES_DIR", os.path.join(self.dir, "mesures")),
                         mock.patch.object(recepteurs, "VERROU", os.path.join(self.dir, "recepteurs.lock")),
-                        mock.patch.object(recepteurs, "_liste_rtl", lambda: recepteurs.lire_liste_rtl(RTL_TEST))]
+                        mock.patch.object(cibles, "CATALOGUE", os.path.join(self.dir, "cibles.json")),
+                        mock.patch.object(recepteurs, "_liste_rtl", lambda: recepteurs.lire_liste_rtl(RTL_TEST)),
+                        mock.patch.dict(os.environ, {}, clear=False)]
         for p in self.patches:
             p.start()
-        recepteurs._cache.update(signature=None, index={})
-        recepteurs._courant.update(t=0.0, aff=None, index={})
+        os.environ.pop("NF_CLE", None)
+        os.environ.pop("NF_RANG", None)
+        cibles.publier(CIBLES)
+        recepteurs._cache.update(signature=None, liste={})
+        recepteurs._courant.clear()
+        recepteurs._courant["t"] = 0.0
 
     def tearDown(self):
         for p in self.patches:
             p.stop()
         shutil.rmtree(self.dir, ignore_errors=True)
 
+    def mesurer_deux(self, nooelec, realtek, trames_n=None, trames_r=None):
+        recepteurs.recenser()
+        recepteurs.noter_mesure(NOOELEC, mesure(nooelec, trames_n), CIBLES)
+        recepteurs.noter_mesure(REALTEK, mesure(realtek, trames_r), CIBLES)
+
 
 class Detection(Base):
-    def test_cles_rtl_seulement(self):
+    def test_familles_et_identifiants(self):
         cles = recepteurs.detecter()
-        self.assertEqual([c["serie"] for c in cles], [NOOELEC, REALTEK])
-        self.assertEqual(cles[0]["produit"], "NESDR SMArt v5")
+        self.assertEqual([c["ident"] for c in cles], [NOOELEC, REALTEK])
+        self.assertTrue(cles[1]["commune"])
+        self.assertFalse(cles[0]["commune"])
 
-    def test_index_par_numero_de_serie(self):
+    def test_autre_famille_reconnue_non_prise_en_charge(self):
+        cle(self.sys, "1-1.3", "0000000000000000a06063c8234e6c5f", "Great Scott Gadgets", "HackRF One",
+            vid="1d50", pid="6089")
+        hackrf = recepteurs.detecter()[-1]
+        self.assertEqual((hackrf["famille"], hackrf["prise_en_charge"]), ("HackRF", False))
+        self.assertIsNone(recepteurs.index_de(hackrf["ident"]))
+
+    def test_index_par_identifiant(self):
         # "00000001" passe a -d serait lu par librtlsdr comme l'index 1 (octal) : la Nooelec.
         self.assertEqual(recepteurs.index_de(REALTEK), 0)
         self.assertEqual(recepteurs.index_de(NOOELEC), 1)
-        self.assertIsNone(recepteurs.index_de("inconnue"))
 
-    def test_liste_relue_seulement_quand_les_cles_changent(self):
+    def test_deux_cles_meme_numero_ordre_usb(self):
+        cle(self.sys, "1-1.3", "00000001", "Realtek", "RTL2838UHIDIR", "14")
+        liste = "  0:  Realtek, RTL2838UHIDIR, SN: 00000001\n  1:  Nooelec, NESDR SMArt v5, SN: 22000685\n" \
+                "  2:  Realtek, RTL2838UHIDIR, SN: 00000001\n"
+        idx = {c["ident"]: recepteurs.index_de(c["ident"], lister=lambda: recepteurs.lire_liste_rtl(liste))
+               for c in recepteurs.detecter()}
+        self.assertEqual(idx, {NOOELEC: 1, "usb-1-1.1.4.1": 0, "usb-1-1.3": 2})
+
+    def test_identifiant_ecrit_dans_la_cle(self):
         appels = []
 
-        def lister():
-            appels.append(1)
-            return recepteurs.lire_liste_rtl(RTL_TEST)
-        recepteurs.index_de(REALTEK, lister=lister)
-        recepteurs.index_de(NOOELEC, lister=lister)
-        self.assertEqual(len(appels), 1)
-        shutil.rmtree(os.path.join(self.sys, "1-1.1.4.1"))
-        recepteurs.index_de(NOOELEC, lister=lambda: appels.append(2) or {0: NOOELEC})
-        self.assertEqual(appels, [1, 2])
-        self.assertEqual(recepteurs.index_de(NOOELEC), 0)
-
-
-class Affectation(Base):
-    def test_aucune_cle(self):
-        self.assertEqual(recepteurs.affectation([], {"cles": {}}), {"balayage": None, "capteurs": None})
-
-    def test_rien_de_connu_premiere_cle_usb_balaye_capteurs_dans_le_cycle(self):
-        aff = recepteurs.affectation([NOOELEC, REALTEK], {"cles": {}})
-        self.assertEqual(aff, {"balayage": NOOELEC, "capteurs": NOOELEC})
-        self.assertFalse(recepteurs.dediee("capteurs", aff))
-
-    def test_sans_role_la_mieux_mesuree_balaye(self):
-        reg = {"cles": {NOOELEC: {"profil": profil({"a": 2})}, REALTEK: {"profil": profil({"a": 9})}}}
-        self.assertEqual(recepteurs.affectation([NOOELEC, REALTEK], reg)["balayage"], REALTEK)
-
-    def test_roles_tenus(self):
-        reg = {"cles": {NOOELEC: {"roles": ["balayage"]}, REALTEK: {"roles": ["capteurs"]}}}
-        aff = recepteurs.affectation([REALTEK, NOOELEC], reg)
-        self.assertEqual(aff, {"balayage": NOOELEC, "capteurs": REALTEK})
-        self.assertTrue(recepteurs.dediee("capteurs", aff))
-
-    def test_repli_cle_des_capteurs_debranchee(self):
-        reg = {"cles": {NOOELEC: {"roles": ["balayage"]}, REALTEK: {"roles": ["capteurs"]}}}
-        self.assertEqual(recepteurs.affectation([NOOELEC], reg), {"balayage": NOOELEC, "capteurs": NOOELEC})
-
-    def test_repli_cle_du_balayage_debranchee(self):
-        reg = {"cles": {NOOELEC: {"roles": ["balayage"]}, REALTEK: {"roles": ["capteurs"]}}}
-        self.assertEqual(recepteurs.affectation([REALTEK], reg), {"balayage": REALTEK, "capteurs": REALTEK})
-
-    def test_d_donne_l_index_du_role(self):
-        recepteurs.changer_roles(NOOELEC, ["balayage"])
-        recepteurs.changer_roles(REALTEK, ["capteurs"])
-        self.assertEqual(recepteurs.d(), ["-d", "1"])
-        self.assertEqual(recepteurs.d("capteurs"), ["-d", "0"])
-        self.assertEqual(recepteurs.index_texte(), "1")
-
-    def test_d_sans_cle(self):
-        shutil.rmtree(self.sys)
-        os.makedirs(self.sys)
-        self.assertEqual(recepteurs.d(), [])
-        self.assertEqual(recepteurs.index_texte(), "0")
-
-
-class MesureEtProposition(Base):
-    DISCONE = {"fm_diffusion": 12, "aviation": 8, "radioamateur_2m": 6, "lpd433": 4, "pmr446": 3}
-    PETITE = {"fm_diffusion": 6, "aviation": -2, "radioamateur_2m": 1, "lpd433": 9, "pmr446": 7}
-
-    def test_proposer_discone_balaye_petite_capteurs(self):
-        props = recepteurs.proposer({NOOELEC: profil(self.DISCONE, 15, 20),
-                                     REALTEK: profil(self.PETITE, 6, 12)})
-        self.assertEqual(props[NOOELEC]["roles"], ["balayage"])
-        self.assertEqual(props[REALTEK]["roles"], ["capteurs"])
-        self.assertEqual(props[REALTEK]["meilleures"], ["lpd433", "pmr446"])
-
-    def test_proposer_sans_capteur_entendu(self):
-        props = recepteurs.proposer({NOOELEC: profil(self.DISCONE), REALTEK: profil(self.PETITE, trames=0)})
-        self.assertEqual(props[REALTEK]["roles"], [])
-
-    def test_une_seule_cle_fait_tout(self):
-        props = recepteurs.proposer({NOOELEC: profil(self.DISCONE)})
-        self.assertEqual(props[NOOELEC]["roles"], ["balayage", "capteurs"])
-
-    def res(self, ecarts, stations, trames):
-        return {"t": 1, "bandes": [{"nom": n, "dit": n, "ecart": e, "plancher": -40} for n, e in ecarts.items()],
-                "verdict": {"stations_fm": stations, "trames": trames, "capteurs": 2, "etat": "bon"}}
-
-    def test_cle_inconnue_mesuree_puis_proposee(self):
-        self.assertEqual(recepteurs.recenser(), [NOOELEC, REALTEK])
-        self.assertEqual(recepteurs.recenser(), [])
-        self.assertEqual(recepteurs.a_mesurer(), [NOOELEC, REALTEK])
-        # la premiere mesure seule ne propose rien : l'autre cle attend la sienne
-        self.assertEqual(recepteurs.noter_mesure(REALTEK, self.res(self.PETITE, 6, 12)), {})
-        changes = recepteurs.noter_mesure(NOOELEC, self.res(self.DISCONE, 15, 20))
-        self.assertEqual(set(changes), {NOOELEC, REALTEK})
-        aff, _index = recepteurs.courant(force=True)
-        self.assertEqual(aff, {"balayage": NOOELEC, "capteurs": REALTEK})
+        def executer(args, **kw):
+            appels.append((args, kw.get("input")))
+            return subprocess.CompletedProcess(args, 0, "Write new configuration to device [y/n]?\nConfiguration successfully written.\n", "")
+        nouveau = recepteurs.ecrire_identifiant(0, "1-1.1.4.1", "NFA1B2C3", executer=executer)
+        self.assertEqual(nouveau, "NFA1B2C3")
+        self.assertEqual(appels[0], (["rtl_eeprom", "-d", "0", "-s", "NFA1B2C3"], "y\n"))
+        self.assertEqual(appels[1][0][-2:], ["reinit", "1-1.1.4.1"])
+        recepteurs.recenser()
+        recepteurs.nommer(REALTEK, "petite antenne")
+        recepteurs.renommer_ident(REALTEK, "NFA1B2C3")
         fiches = recepteurs.lire()["cles"]
-        self.assertEqual(fiches[REALTEK]["etat"], "propose")
-        self.assertEqual(recepteurs.confirmer_proposition(), 2)
-        self.assertEqual(recepteurs.lire()["cles"][REALTEK]["etat"], "confirme")
+        self.assertEqual(fiches["NFA1B2C3"]["antenne"], "petite antenne")
+        self.assertNotIn(REALTEK, fiches)
 
-    def test_erreur_de_mesure_reste_a_mesurer(self):
-        recepteurs.recenser()
-        self.assertEqual(recepteurs.noter_mesure(REALTEK, {"erreur": "cle_occupee"}), {})
-        self.assertIn(REALTEK, recepteurs.a_mesurer())
+    def test_identifiant_refuse(self):
+        def executer(args, **kw):
+            return subprocess.CompletedProcess(args, 255, "", "Error: no EEPROM present\n")
+        self.assertIsNone(recepteurs.ecrire_identifiant(0, "1-1.1.4.1", executer=executer))
 
-    def test_roles_confirmes_pas_retouches(self):
-        recepteurs.recenser()
-        recepteurs.changer_roles(REALTEK, ["balayage"])   # choix de l'utilisateur
-        recepteurs.remesurer()
-        recepteurs.noter_mesure(REALTEK, self.res(self.PETITE, 6, 12))
-        recepteurs.noter_mesure(NOOELEC, self.res(self.DISCONE, 15, 20))
-        aff, _index = recepteurs.courant(force=True)
-        self.assertEqual(aff["balayage"], REALTEK)
-        fiches = recepteurs.lire()["cles"]
-        self.assertNotIn("balayage", fiches[NOOELEC]["roles"])  # un seul balayage
+    def test_tuners(self):
+        self.assertEqual(recepteurs.tuner_de("Found Rafael Micro R820T tuner\n"), "R820T")
+        self.assertEqual(recepteurs.tuner_de("Found Elonics E4000 tuner"), "E4000")
+        self.assertEqual(recepteurs.plages_de("FC0012"), [(22_000_000, 948_600_000)])
+        self.assertEqual(recepteurs.plages_de(None), recepteurs.PLAGE_DEFAUT)
+        self.assertEqual(recepteurs.plages_de("R828D", "RTL-SDR Blog V4")[0][0], 500_000)
 
-    def test_changer_roles_exclusif(self):
-        recepteurs.recenser()
-        recepteurs.changer_roles(NOOELEC, ["balayage", "capteurs"])
-        recepteurs.changer_roles(REALTEK, ["capteurs"])
-        fiches = recepteurs.lire()["cles"]
-        self.assertEqual(fiches[NOOELEC]["roles"], ["balayage"])
-        self.assertEqual(fiches[REALTEK]["roles"], ["capteurs"])
 
-    def test_phrases(self):
+class Mesure(Base):
+    def test_champ_complet_et_cibles(self):
+        """Toutes les plages du tuner, en segments, plusieurs passes ; puis les capteurs."""
+        segments = []
+
+        def executer(args, **kw):
+            if args[0] == "rtl_power":
+                lo, hi, pas = (int(x) for x in args[args.index("-f") + 1].split(":"))
+                segments.append((lo, hi))
+                chemin = args[-1]
+                with open(chemin, "w") as f:
+                    n = int((hi - lo) / pas)
+                    niveaux = [-40.0 + (25.0 if 118_000_000 <= lo + i * pas <= 137_000_000 and i % 50 == 0 else 0.0)
+                               for i in range(n)]
+                    f.write(f"2026-12-12, 10:00:00, {lo}, {hi}, {pas}, 1, " + ", ".join(map(str, niveaux)) + "\n")
+                return subprocess.CompletedProcess(args, 0, "", "")
+            if args[0] == "rtl_433":
+                return subprocess.CompletedProcess(args, 0, '{"model": "LaCrosse-TX141", "id": 12}\n', "")
+            raise AssertionError(args)
+        res = recepteurs.mesurer(1, CIBLES, [(100_000_000, 500_000_000)], passes=2, executer=executer)
+        self.assertIsNone(res["erreur"])
+        self.assertEqual(len(segments), 8)                       # 4 segments de 100 MHz, 2 passes
+        self.assertEqual(segments[0], (100_000_000, 200_000_000))
+        self.assertGreater(res["cibles"]["aviation"]["force"], 5)
+        self.assertLess(res["cibles"]["pmr446"]["force"], 1)
+        self.assertFalse(res["cibles"]["uhf_haute"]["mesuree"])  # hors du champ capte
+        self.assertEqual(res["trames"], {"433.92M": 1})           # 868,3 MHz hors de la plage
+        self.assertTrue(res["apercu"])
+
+    def test_cle_occupee(self):
+        def executer(args, **kw):
+            return subprocess.CompletedProcess(args, 1, "", "usb_claim_interface error -6")
+        res = recepteurs.mesurer(0, CIBLES, [(100_000_000, 200_000_000)], executer=executer)
+        self.assertEqual(res["erreur"], "cle_occupee")
+
+
+class Conseil(Base):
+    def test_comparaison_cible_par_cible(self):
+        c = recepteurs.conseiller({"A": mesure({"aviation": 20, "pmr446": 4, "uhf_haute": None, "capteurs": 5}),
+                                   "B": mesure({"aviation": 8, "pmr446": 12, "uhf_haute": 1, "capteurs": 5},
+                                               {"433.92M": 4})}, CIBLES)
+        self.assertEqual(c["A"]["aviation"], 5)
+        self.assertEqual(c["B"]["aviation"], 1)      # 12 dB de retard : 4 niveaux de moins, 1 au moins
+        self.assertEqual(c["B"]["pmr446"], 5)
+        self.assertEqual(c["A"]["pmr446"], 3)        # 8 dB de retard : 2 niveaux de moins
+        self.assertEqual(c["A"]["uhf_haute"], 0)     # hors du champ de A
+        self.assertEqual(c["B"]["uhf_haute"], 3)     # personne n'entend rien : neutre
+        self.assertEqual(c["B"]["capteurs"], 5)      # trames decodees
+        self.assertEqual(c["A"]["capteurs"], 4)
+
+    def test_non_pris_en_charge_zero(self):
+        aviation = [c for c in CIBLES if c["nom"] == "aviation"]
+        c = recepteurs.conseiller({"A": mesure({"aviation": 20}), "H": mesure({"aviation": 30})},
+                                  aviation, prises={"A"})
+        self.assertEqual(c["H"]["aviation"], 0)
+        self.assertEqual(c["A"]["aviation"], 5)
+
+
+class Attribution(Base):
+    def test_avant_toute_mesure_la_premiere_fait_tout(self):
         recepteurs.recenser()
-        recepteurs.nommer(NOOELEC, antenne="discone")
-        t = recepteurs.phrase_proposition(NOOELEC, {"roles": ["balayage"], "meilleures": ["aviation"]})
-        self.assertEqual(t, "Clé Nooelec NESDR SMArt v5, discone : je propose balayage. Elle entend le mieux : aviation.")
+        att = recepteurs.attribution(recepteurs.detecter(), {"cles": {}}, CIBLES)
+        self.assertEqual(set(att.values()), {NOOELEC})
+
+    def test_niveaux_puis_repli(self):
+        self.mesurer_deux({"aviation": 20, "pmr446": 4, "uhf_haute": 2, "capteurs": 2},
+                          {"aviation": 8, "pmr446": 12, "uhf_haute": 1, "capteurs": 2}, trames_r={"433.92M": 3})
+        cles = recepteurs.detecter()
+        att = recepteurs.attribution(cles, recepteurs.lire(), CIBLES)
+        self.assertEqual(att["aviation"], NOOELEC)
+        self.assertEqual(att["pmr446"], REALTEK)
+        self.assertEqual(att["capteurs"], REALTEK)
+        # la petite cle debranchee : tout revient a la Nooelec ou ses niveaux le permettent
+        att = recepteurs.attribution(cles[:1], recepteurs.lire(), CIBLES)
+        self.assertEqual(att["pmr446"], NOOELEC)
+        # une cle en mesure ne tient rien
+        recepteurs.marquer(NOOELEC, "mesure_en_cours")
+        att = recepteurs.attribution(cles, recepteurs.lire(), CIBLES)
+        self.assertEqual(att["aviation"], REALTEK)
+
+    def test_niveau_zero_desactive(self):
+        self.mesurer_deux({"aviation": 20}, {"aviation": 8})
+        reg = recepteurs.lire()
+        reg["cles"][NOOELEC]["niveaux"]["aviation"] = 0
+        reg["cles"][REALTEK]["niveaux"]["aviation"] = 0
+        self.assertIsNone(recepteurs.attribution(recepteurs.detecter(), reg, CIBLES)["aviation"])
+
+    def test_valides_pas_ecrases_par_une_nouvelle_mesure(self):
+        self.mesurer_deux({"aviation": 20}, {"aviation": 8})
+        recepteurs.enregistrer_niveaux({REALTEK: {"aviation": 5}})
+        recepteurs.noter_mesure(REALTEK, mesure({"aviation": 2}), CIBLES)
+        self.assertEqual(recepteurs.lire()["cles"][REALTEK]["niveaux"]["aviation"], 5)
+        self.assertEqual(recepteurs.lire()["cles"][REALTEK]["conseil"]["aviation"], 1)
+
+    def test_cycle_par_cle(self):
+        self.mesurer_deux({"aviation": 20, "pmr446": 4, "capteurs": 2},
+                          {"aviation": 8, "pmr446": 12, "capteurs": 2}, trames_r={"433.92M": 3})
+        with mock.patch.dict(os.environ, {"NF_CLE": REALTEK, "NF_RANG": "1"}):
+            recepteurs._courant["t"] = 0.0
+            self.assertEqual(recepteurs.d(), ["-d", "0"])
+            self.assertTrue(recepteurs.a_moi("pmr446"))
+            self.assertFalse(recepteurs.a_moi("aviation"))
+            self.assertTrue(recepteurs.pour_frequence(446_100_000))
+            self.assertFalse(recepteurs.pour_frequence(125_000_000))
+            self.assertEqual(recepteurs.decaler(23456), 23656)
+            self.assertEqual(recepteurs.duree("pmr446", 20), 30.0)   # niveau 5
+        with mock.patch.dict(os.environ, {"NF_CLE": NOOELEC, "NF_RANG": "0"}):
+            recepteurs._courant["t"] = 0.0
+            self.assertEqual(recepteurs.d(), ["-d", "1"])
+            self.assertEqual(recepteurs.index_texte(), "1")
+        recepteurs._courant["t"] = 0.0
+        self.assertTrue(recepteurs.a_moi("aviation"))   # hors cycle (console, outil) : tout
+
+    def test_preload_pour_dec406(self):
+        with mock.patch.dict(os.environ, {"NF_CLE": NOOELEC}), \
+                mock.patch.object(recepteurs, "construire_shim", lambda: "/x/nf_rtl_index.so"):
+            recepteurs._courant["t"] = 0.0
+            env = recepteurs.env_preload({"PATH": "/bin"})
+        self.assertEqual((env["LD_PRELOAD"], env["NF_RTL_INDEX"]), ("/x/nf_rtl_index.so", "1"))
 
 
 class Console(Base):
-    def test_liste_dite(self):
+    def run_console(self, touches):
         import antennes_cmd
-        recepteurs.recenser()
-        recepteurs.changer_roles(NOOELEC, ["balayage"])
-        recepteurs.changer_roles(REALTEK, ["capteurs"])
         dit = []
-        touches = ["\x1b[B", "c", "\x1b[A", "v", "\x1b"]
         fin = antennes_cmd.run("antennes", iter(touches), dit.append, lambda t: None)
-        self.assertIn("2 clés radio.", dit[0])
-        self.assertIn("Nooelec NESDR SMArt v5 : balayage, validé.", dit[0])
-        self.assertIn("Realtek RTL2838UHIDIR : capteurs en continu, validé.", dit[1])
-        self.assertIn("reviennent dans le cycle", dit[2])
-        self.assertEqual(fin, "Antennes fermées.")
-        aff, _index = recepteurs.courant(force=True)
-        self.assertFalse(recepteurs.dediee("capteurs", aff))
+        return dit, fin
 
-    def test_valide_en_une_ligne(self):
-        import antennes_cmd
-        self.assertEqual(antennes_cmd.run("antennes valide", iter([]), print, print), "Aucune proposition à valider.")
+    def test_cle_en_mesure_pas_montree(self):
+        recepteurs.recenser()
+        recepteurs.noter_mesure(NOOELEC, mesure({"aviation": 20}), CIBLES)
+        dit, fin = self.run_console(["\t", "\x1b"])
+        self.assertIn("1 clé radio.", dit[0])
+        self.assertIn("1 clé en cours de mesure", dit[0])
+        self.assertIn("Une seule clé.", dit[1])
+        self.assertEqual(fin, "Annulé, rien n'a changé.")
+
+    def test_reglage_complet(self):
+        self.mesurer_deux({"aviation": 20, "pmr446": 4, "uhf_haute": 2, "capteurs": 2},
+                          {"aviation": 8, "pmr446": 12, "uhf_haute": 1, "capteurs": 2})
+        idx = [c["nom"] for c in CIBLES].index("pmr446")
+        touches = ["\x1b[B"] * idx + ["\x1b[D", "\x1b[D", "\t", "\x1b[C", "\x1b[C", "\x1b[C", "c", "\x1b[Z", "\r"]
+        dit, fin = self.run_console(touches)
+        self.assertIn("2 clés radio.", dit[0])
+        self.assertIn("Nooelec NESDR SMArt v5 : écoute", dit[0])
+        self.assertIn("446 civil, niveau 3. Écoutée par Realtek RTL2838UHIDIR.", dit[idx])
+        self.assertIn("446 civil, niveau 1.", dit[idx + 2])
+        self.assertTrue(dit[idx + 3].startswith("Realtek RTL2838UHIDIR : écoute"))   # Tab
+        self.assertIn("Niveau au bout.", dit[idx + 4])                               # deja a 5
+        self.assertIn("Niveau conseillé : 5. Cette clé entend 12 décibels", dit[idx + 7])
+        self.assertTrue(dit[idx + 8].startswith("Nooelec"))                          # Maj+Tab
+        self.assertEqual(fin, "Configuration validée. Le scanner la prend en compte dans quelques secondes.")
+        fiches = recepteurs.lire()["cles"]
+        self.assertEqual(fiches[NOOELEC]["niveaux"]["pmr446"], 1)
+        self.assertTrue(fiches[NOOELEC]["valide"])
+
+    def test_echap_annule(self):
+        self.mesurer_deux({"aviation": 20}, {"aviation": 8})
+        avant = recepteurs.lire()["cles"][NOOELEC]["niveaux"]
+        self.run_console(["\x1b[D", "\x1b[D", "\x1b"])
+        self.assertEqual(recepteurs.lire()["cles"][NOOELEC]["niveaux"], avant)
 
 
 if __name__ == "__main__":

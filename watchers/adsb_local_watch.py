@@ -30,7 +30,7 @@ KEEP_SEC = 600
 FEET_TO_M = 0.3048
 FPM_TO_MS = 0.00508
 LOW_ALT_M = 2000
-RAW_PORT = 30002
+RAW_PORT = recepteurs.decaler(30002, pas=10)
 NEAR_KM = 20
 
 

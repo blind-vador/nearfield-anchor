@@ -27,7 +27,7 @@ from phrases import dire
 
 CHANNELS = [f"{n}{l}" for n in range(5, 14) for l in "ABCD"] + ["13E", "13F"]
 STATE_PATH = chemins.base("dab_ensembles.json")
-PORT = 7979
+PORT = recepteurs.decaler(7979)   # un port par cycle de cle (lib/recepteurs.py)
 URL = f"http://127.0.0.1:{PORT}"
 PROBE_SEC = 9              # le temps qu'un ensemble se fasse reconnaitre
 PROBES_PER_VISIT = 4
@@ -60,30 +60,17 @@ def _save_state(state):
         print(f"[dab_watch] etat non ecrit : {exc}")
 
 
-RTL_TCP_PORT = 1235   # 1234 : TETRA (radio_watch)
-
-
 def _start(channel):
-    """welle-cli ne sait pas choisir sa cle (il ouvre la premiere libre) : avec
-    plusieurs cles (lib/recepteurs.py, 2026-12-12), il lit celle du balayage
-    par un rtl_tcp local ouvert sur le bon index."""
-    entree, serveur = [], None
-    if len(recepteurs.detecter()) > 1 and recepteurs.d():
-        serveur = subprocess.Popen(["rtl_tcp", *recepteurs.d(), "-a", "127.0.0.1", "-p", str(RTL_TCP_PORT)],
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        time.sleep(1.5)   # rtl_tcp pret a servir
-        entree = ["-F", f"rtl_tcp,127.0.0.1:{RTL_TCP_PORT}"]
-    proc = subprocess.Popen(["welle-cli", "-c", channel, "-w", str(PORT), "-C", CAROUSEL, "-P"] + entree,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    proc.serveur_rtl = serveur
-    return proc
+    """welle-cli ouvre la premiere cle libre, sans choix d'index : avec plusieurs
+    cles (2026-12-12), nf_rtl_index.so lui impose celle de ce cycle
+    (recepteurs.env_preload)."""
+    return subprocess.Popen(["welle-cli", "-c", channel, "-w", str(PORT), "-C", CAROUSEL, "-P"],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=recepteurs.env_preload())
 
 
 def _stop(proc):
     from lecture_flux import arreter
     arreter(proc, "welle-cli", delai_s=8)
-    if getattr(proc, "serveur_rtl", None) is not None:
-        arreter(proc.serveur_rtl, "rtl_tcp (DAB+)", delai_s=8)
 
 
 def _mux():

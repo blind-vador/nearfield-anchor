@@ -8,6 +8,7 @@ salve toutes les ~50 s : fenetre de DWELL au moins aussi longue, espacee
 par l'attention (DATA_MIN_INTERVAL). Toute detection est annoncee (les
 salves d'essai aussi, en le disant) et archivee.
 """
+import recepteurs  # cle radio de chaque cycle (2026-12-12)
 import chemins
 import os
 import re
@@ -68,7 +69,8 @@ def scan_window(dwell_sec=55):
     if binary is None:
         print("[balises_watch] dec406_scan introuvable")
         return False
-    env = dict(os.environ, DEC406_BACKEND="rtl")
+    # dec406 ouvre toujours l'index 0 : nf_rtl_index.so lui impose la cle de ce cycle (2026-12-12).
+    env = recepteurs.env_preload(dict(os.environ, DEC406_BACKEND="rtl"))
     proc = subprocess.Popen([binary, "406.0M", "406.1M"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             cwd=os.path.dirname(binary), env=env)
     out = []

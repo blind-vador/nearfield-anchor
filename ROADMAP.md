@@ -7184,29 +7184,35 @@ fichiers répond 429 à ce client (Retry-After 600 s le 2026-11-07), limite resp
 - Voix Google : rien de casse au 2026-11-13 (moteur, helper, annonce de gare
   simulee ; 50 a 160 annonces Google par jour dans tts_cache depuis le 2/11).
 
-## 2026-12-12 : plusieurs antennes, un role par cle (commande "antennes")
+## 2026-12-12 : plusieurs antennes, un niveau par cle et par cible (commande "antennes")
 
 - Constat : une seconde cle (Realtek generique, n° de serie 00000001, petite
   antenne) branchee le 2026-12-07 a pris l'index 0 ; tout nearfield ouvrait
   l'index 0, le balayage tournait donc sur la petite antenne et la Nooelec de
   la discone (n° 22000685, index 1) ne servait plus.
-- `lib/recepteurs.py` : cles reconnues par numero de serie (sysfs), index
-  courant lu dans la liste de rtl_test (jamais `-d <serie>` : librtlsdr lit
-  "00000001" comme l'index 1 en octal). Roles balayage et capteurs, repli quand
-  une cle manque. Tous les lancements radio passent par `recepteurs.d()` /
-  `index_texte()` (rtl_fm, rtl_power, rtl_sdr, rtl_tcp, rtl_433, acarsdec,
-  dumpvdl2, dump1090, RTLSDR-Airband) ; welle-cli (DAB+) lit la cle du balayage
-  par un rtl_tcp local.
-- Cle inconnue (idee de l'utilisateur) : mesuree avec `mesure_antenne.measure`
-  (cle choisie, sans nourrir la carte de l'antenne du scanner), puis
-  proposition : balayage a la cle qui entend le plus large, capteurs a une autre
-  si elle a entendu des capteurs, et les bandes ou chacune entend le mieux.
-  Appliquee et annoncee ; la console "antennes" la valide (v) ou la change
-  (b, c), remesure (m), nomme l'antenne (n).
-- Capteurs a part : `radio_watch._capteurs_continus`, rtl_433 en boucle par
-  passes de 60 s, appairage compris ; le chien de garde du cycle ne tue plus
-  les programmes d'une autre cle ; `dongle_fige` reinitialise la cle du role
-  concerne (avant : toujours la premiere dans l'ordre USB).
-- Limites : dec406 (balises) ouvre toujours l'index 0 (le fil des capteurs fait
-  une pause pendant sa fenetre) ; l'ecoute manuelle et l'antenne en direct
-  restent sur la cle du balayage.
+- `lib/recepteurs.py` : cles reconnues par identifiant (numero de serie). Numero
+  commun ou en double : identifiant unique "NFxxxxxx" ecrit dans la cle
+  (rtl_eeprom -s, puis usb-repare), sinon le port USB. Toute la famille RTL2832
+  (liste de librtlsdr) est prise en charge ; HackRF, Airspy, SDRplay, Pluto,
+  LimeSDR, FUNcube sont reconnus et dits, niveau 0 (decodeurs rtl_* seulement).
+  Index courant lu dans la liste de rtl_test, jamais `-d <serie>` (librtlsdr lit
+  "00000001" comme l'index 1, en octal).
+- `lib/cibles.py` : catalogue des cibles (bandes, fenetres RTLSDR-Airband,
+  fenetres de donnees, satellites) et de leurs plages, publie par radio_watch.
+- Mesure d'une cle nouvelle (idee de l'utilisateur) : tout le champ de son tuner
+  (plage lue par rtl_eeprom), rtl_power par segments de 100 MHz a 25 kHz, trois
+  passes, puis rtl_433 sur 433,92 et 868,3 MHz. Par cible : plancher, force,
+  occupation. Conseil de 0 a 5 par comparaison des cles, cible par cible (la
+  meilleure a 5, un niveau de moins par 3 dB de retard). Les niveaux non valides
+  suivent le conseil ; la cle apparait dans "antennes" a la fin de la mesure.
+- `radio_watch` : superviseur (un processus par cle, NF_CLE, NF_RANG pour les
+  ports locaux) ; chaque cycle ne programme que ses cibles, le niveau regle le
+  temps d'ecoute. Demandes de la console : ecoute manuelle et verrou a la cle
+  de la frequence, appairage a celle des capteurs, le reste a la cle principale.
+  Une seule voix pour les pauses, un seul etat du scanner.
+- dec406 (balises) et welle-cli (DAB+) ouvrent la cle sans choix d'index :
+  `tools/nf_rtl_index.c`, charge par LD_PRELOAD, leur impose celle du cycle.
+- `console/antennes_cmd.py` : Tab / Maj+Tab les cles, haut / bas les cibles,
+  gauche / droite le niveau, c le conseil (et pourquoi), Entree valide, Echap
+  annule ; i, m, n : detail, nouvelle mesure, nom de l'antenne.
+- Ports rtl_tcp 1234 a 1241 ouverts au reseau local (install.sh), un par cle.

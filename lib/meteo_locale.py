@@ -565,7 +565,14 @@ SCANNER_BUSY = Etiquettes("scanner_occupe", {"pause_thermique": "le Pi est trop 
 
 def set_scanner_state(state):
     """Pour le scanner : son etat courant (actif, pause_thermique, manuel,
-    accroche, pause_programmee)."""
+    accroche, pause_programmee). Plusieurs cles (lib/recepteurs.py, 2026-12-12) :
+    seul le cycle de la cle principale le tient, la console n'entend qu'un etat."""
+    try:
+        import recepteurs
+        if not recepteurs.suis_principale():
+            return
+    except Exception:
+        pass
     current = _read_json(SCANNER_STATE_PATH) or {}
     if current.get("etat") != state:
         _write_json(SCANNER_STATE_PATH, {"etat": state, "t": time.time()})
