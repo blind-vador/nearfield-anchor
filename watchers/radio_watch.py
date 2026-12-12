@@ -2855,7 +2855,7 @@ def _superviser_une_fois(liste):
             index = recepteurs.index_de(c["ident"], cles)
             nouveau = recepteurs.ecrire_identifiant(index, c["usb"]) if index is not None else None
             if nouveau:
-                recepteurs.renommer_ident(c["ident"], nouveau)
+                recepteurs.renommer_ident(c["ident"], nouveau, c)
                 _dire_recepteurs(dire("recepteurs.identifiant_ecrit", ident=" ".join(nouveau)))
             else:
                 _dire_recepteurs(dire("recepteurs.identifiant_impossible"))

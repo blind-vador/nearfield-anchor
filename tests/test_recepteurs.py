@@ -135,12 +135,30 @@ class Detection(Base):
         self.assertEqual(nouveau, "NFA1B2C3")
         self.assertEqual(appels[0], (["rtl_eeprom", "-d", "0", "-s", "NFA1B2C3"], "y\n"))
         self.assertEqual(appels[1][0][-2:], ["reinit", "1-1.1.4.1"])
-        recepteurs.recenser()
+        cles = recepteurs.detecter()
+        recepteurs.recenser(cles)
         recepteurs.nommer(REALTEK, "petite antenne")
-        recepteurs.renommer_ident(REALTEK, "NFA1B2C3")
+        recepteurs.renommer_ident(REALTEK, "NFA1B2C3", cles[1])
         fiches = recepteurs.lire()["cles"]
         self.assertEqual(fiches["NFA1B2C3"]["antenne"], "petite antenne")
         self.assertNotIn(REALTEK, fiches)
+        # le reset USB ne fait pas relire la memoire : la cle montre encore 00000001
+        cles = recepteurs.detecter()
+        self.assertEqual([c["ident"] for c in cles], [NOOELEC, "NFA1B2C3"])
+        self.assertFalse(cles[1]["commune"])
+        self.assertEqual(recepteurs.recenser(cles), [])
+        self.assertEqual(recepteurs.index_de("NFA1B2C3", cles), 0)
+        # une autre cle 00000001 branchee plus tard sur ce port : nouvelle
+        os.remove(os.path.join(self.sys, "1-1.1.4.1", "devnum"))
+        with open(os.path.join(self.sys, "1-1.1.4.1", "devnum"), "w") as f:
+            f.write("21\n")
+        self.assertEqual(recepteurs.detecter()[1]["ident"], REALTEK)
+        # rebranchee, elle montre son identifiant : plus d'attente
+        with open(os.path.join(self.sys, "1-1.1.4.1", "serial"), "w") as f:
+            f.write("NFA1B2C3\n")
+        recepteurs.recenser()
+        self.assertNotIn("attente", recepteurs.lire()["cles"]["NFA1B2C3"])
+        self.assertEqual(recepteurs.nom_parle("NFA1B2C3"), "Realtek générique, petite antenne")
 
     def test_identifiant_refuse(self):
         def executer(args, **kw):
@@ -300,9 +318,9 @@ class Console(Base):
         dit, fin = self.run_console(touches)
         self.assertIn("2 clés radio.", dit[0])
         self.assertIn("Nooelec NESDR SMArt v5 : écoute", dit[0])
-        self.assertIn("446 civil, niveau 3. Écoutée par Realtek RTL2838UHIDIR.", dit[idx])
+        self.assertIn("446 civil, niveau 3. Écoutée par Realtek générique.", dit[idx])
         self.assertIn("446 civil, niveau 1.", dit[idx + 2])
-        self.assertTrue(dit[idx + 3].startswith("Realtek RTL2838UHIDIR : écoute"))   # Tab
+        self.assertTrue(dit[idx + 3].startswith("Realtek générique : écoute"))   # Tab
         self.assertIn("Niveau au bout.", dit[idx + 4])                               # deja a 5
         self.assertIn("Niveau conseillé : 5. Cette clé entend 12 décibels", dit[idx + 7])
         self.assertTrue(dit[idx + 8].startswith("Nooelec"))                          # Maj+Tab

@@ -154,10 +154,27 @@ def detecter(sys_dir=None):
                      "fabricant": _lire_sys(d, "manufacturer"), "produit": _lire_sys(d, "product"),
                      "usb": nom, "devnum": _lire_sys(d, "devnum")})
     series = [c["serie"] for c in cles]
+    attente = _en_attente() if cles else {}
     for c in cles:
         c["commune"] = c["serie"].strip() in SERIES_COMMUNES or series.count(c["serie"]) > 1
         c["ident"] = f"usb-{c['usb']}" if c["commune"] else c["serie"]
+        # Identifiant ecrit dans la cle, pas encore relu : la puce ne relit sa
+        # memoire qu'a la mise sous tension (un reset USB ne suffit pas). Meme
+        # port, meme numero d'appareil, ancien numero : c'est elle.
+        nouveau = attente.get((c["usb"], c["devnum"], c["serie"]))
+        if c["commune"] and nouveau:
+            c.update(ident=nouveau, commune=False)
     return cles
+
+
+def _en_attente():
+    """{(usb, devnum, ancien numero): identifiant ecrit} d'apres le registre."""
+    vus = {}
+    for ident, fiche in _lire()["cles"].items():
+        a = fiche.get("attente")
+        if isinstance(a, dict):
+            vus[(a.get("usb"), a.get("devnum"), a.get("serie"))] = ident
+    return vus
 
 
 def lire_liste_rtl(texte):
@@ -248,7 +265,10 @@ def lire():
 
 def nom_parle(ident, fiche=None):
     fiche = fiche if fiche is not None else _lire()["cles"].get(ident, {})
-    nom = fiche.get("nom") or " ".join(x for x in (fiche.get("fabricant"), fiche.get("produit")) if x) \
+    produit = fiche.get("produit") or ""
+    if re.fullmatch(r"[A-Z0-9_-]{8,}", produit):
+        produit = "générique"   # "RTL2838UHIDIR" : epele lettre a lettre par la voix
+    nom = fiche.get("nom") or " ".join(x for x in (fiche.get("fabricant"), produit) if x) \
         or fiche.get("famille") or "clé radio"
     antenne = fiche.get("antenne")
     return f"{nom}, {antenne}" if antenne else nom
@@ -269,6 +289,8 @@ def recenser(cles=None, maintenant=None):
                 nouvelles.append(c["ident"])
             fiche.update(serie=c["serie"], famille=c["famille"], fabricant=c["fabricant"], produit=c["produit"],
                          usb=c["usb"], vu=round(maintenant), commune=c["commune"])
+            if c["serie"] == c["ident"]:
+                fiche.pop("attente", None)   # rebranchee : elle montre son identifiant
     return nouvelles
 
 
@@ -300,12 +322,16 @@ def ecrire_identifiant(index, usb, identifiant=None, executer=subprocess.run):
     return identifiant
 
 
-def renommer_ident(ancien, nouveau):
-    """La cle a change d'identifiant (numero ecrit) : sa fiche suit."""
+def renommer_ident(ancien, nouveau, cle=None):
+    """La cle a change d'identifiant (numero ecrit) : sa fiche suit. Tant que la
+    cle n'a pas ete rebranchee, elle montre encore son ancien numero : la fiche
+    garde son port et son numero d'appareil pour la reconnaitre (detecter)."""
     with modifier() as data:
         if ancien in data["cles"]:
             fiche = data["cles"].pop(ancien)
             fiche["ancien_ident"] = ancien
+            if cle:
+                fiche["attente"] = {"usb": cle["usb"], "devnum": cle["devnum"], "serie": cle["serie"]}
             data["cles"][nouveau] = dict(data["cles"].get(nouveau, {}), **fiche)
 
 
