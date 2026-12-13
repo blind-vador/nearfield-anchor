@@ -69,9 +69,12 @@ plist() {  # $1=label  $2=ProgramArguments(xml)  $3=extra(xml)
 </dict></plist>
 PL
 }
-# Montage NAS Samba (identifiants dans le trousseau), re-vérif toutes les 5 min.
+# Montage NAS Samba (identifiants dans le trousseau), re-vérif toutes les 5 min,
+# par mac/monter-nas.sh (2026-12-13) : délai sur chaque montage, partage remonté
+# sous /Volumes/server-2 ramené à /Volumes/server, dossier fantôme signalé.
+install -m 755 "$HERE/monter-nas.sh" "$APP/monter-nas.sh"
 plist local.nearfield.disques \
-  "<string>/bin/sh</string><string>-c</string><string>for i in \$(seq 1 60); do /usr/bin/nc -z -G 2 $NAS_HOST 445 2>/dev/null &amp;&amp; break; sleep 5; done; for s in server stockage; do /sbin/mount | /usr/bin/grep -q \"on /Volumes/\$s \" || /usr/bin/osascript -e \"mount volume \\\"smb://$NAS_USER@$NAS_HOST/\$s\\\"\" 2>/dev/null; done</string>" \
+  "<string>/bin/bash</string><string>$APP/monter-nas.sh</string><string>$NAS_HOST</string><string>$NAS_USER</string><string>server</string><string>stockage</string>" \
   "<key>RunAtLoad</key><true/><key>StartInterval</key><integer>300</integer>"
 # 2026-11-11 : plus d'agent "analyse" ni "examen". macOS refuse l'acces aux
 # volumes reseau aux taches launchd d'arriere-plan ; la passe est lancee par
@@ -79,6 +82,9 @@ plist local.nearfield.disques \
 U=$(id -u)
 launchctl bootout "gui/$U" "$AGENTS/local.nearfield.disques.plist" 2>/dev/null || true
 launchctl bootstrap "gui/$U" "$AGENTS/local.nearfield.disques.plist"
+# Ancien agent de montage (nom de la première installation) : un seul agent.
+launchctl bootout "gui/$U" "$AGENTS/local.deepspace9.disques.plist" 2>/dev/null || true
+rm -f "$AGENTS/local.deepspace9.disques.plist"
 for a in analyse examen; do   # anciens agents : retires s'ils sont encore la
   launchctl bootout "gui/$U" "$AGENTS/local.nearfield.$a.plist" 2>/dev/null || true
   rm -f "$AGENTS/local.nearfield.$a.plist"
