@@ -348,13 +348,17 @@ class FluxGemini:
 
     def jouer(self, label, reverb=False, effet=None, apres_premier=None):
         """Joue le premier son puis les suivants a mesure ; rend le nombre de morceaux dits. Un morceau qui manque
-        (quota, reseau) arrete la lecture : le debut est dit, pas de voix de secours au milieu."""
+        (quota, reseau) arrete la lecture Gemini ; la suite (reste()) est alors dite par la voix de secours, par
+        l'appelant (2026-12-13 : le quota tombait au milieu d'une longue reponse du chef de Prismaforge, la fin
+        n'etait jamais dite, et l'utilisateur, aveugle, ne le savait pas)."""
         import queue
         dits, son = 0, getattr(self, "_premier", None)
+        self.dits = 0
         try:
             while son:
                 play_sound_effect(son, timeout_sec=_speech_timeout(son), label=label, reverb=reverb, effet=effet)
                 dits += 1
+                self.dits = dits
                 _effacer(son)
                 if dits == 1 and apres_premier:
                     apres_premier()
@@ -367,6 +371,10 @@ class FluxGemini:
             return dits
         finally:
             self.arreter()
+
+    def reste(self):
+        """Le texte des morceaux pas encore dits ("" si tout l'a ete)."""
+        return " ".join(self.morceaux[getattr(self, "dits", 0):]).strip()
 
     def arreter(self):
         self.fini = True
@@ -510,6 +518,11 @@ def parler(text, voix=None, debit=None, hauteur=None, source="logiciels", garder
             print(text)
             flux.jouer(source)
             son = None
+            reste = flux.reste()
+            if reste and not lock.dropped and not coupe:
+                secours = voix_sources.secours(source)
+                print(f"[voix] Gemini muette au milieu : la suite par {secours.get('voix')}")
+                _annoncer(None, reste, label=source, source=source, choix=secours)
         elif son:
             print(f"[voix] {source} : {choix['voix']}")
             print(text)
@@ -596,6 +609,11 @@ def _annoncer(sound_path, text, sound_timeout_sec=15, label="speak", repetitive=
             if sound_path and not lead_done[0]:
                 lead()
             flux.jouer(label, reverb=reverb, effet=effet)
+            reste = flux.reste()
+            if reste and not audio_lock.dropped():
+                secours = voix_sources.secours(source)
+                print(f"[voix] Gemini muette au milieu : la suite par {secours.get('voix')}")
+                _annoncer(None, reste, sound_timeout_sec, label, False, reverb, source, secours)
             return
         flux.arreter()
         choix = voix_sources.secours(source)
