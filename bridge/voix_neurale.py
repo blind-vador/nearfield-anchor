@@ -35,6 +35,18 @@ PREFIXE = "Neurale "        # nom annonce au Pi : "Neurale Camille"
 REFERENCE = ("Bon, je regarde ce fichier. La fonction de validation est un peu fragile, je vais la reprendre "
              "proprement.")
 RTF_MAX = 0.9               # plus lent que 0,9 fois la duree dite : la machine ne propose pas ces voix
+# Hors puce Apple (2026-12-13, decision de l'utilisateur : meme moteur et memes voix sur le PC) : Qwen3-TTS par
+# PyTorch sur le processeur (paquet officiel qwen-tts). Pas de forge : les voix sont clonees depuis les extraits de
+# reference forges sur le Mac (importer_references). Environ 5 fois le temps reel sur un Ryzen 7 5800X3D : les
+# phrases sont preparees d'avance (cache, demande "preparer") ; RTF_MAX_TORCH borne ce qu'on accepte a la volee.
+MODELE_BASE_TORCH = "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
+PAQUETS_TORCH = ["torch", "torchaudio"]
+INDEX_TORCH = "https://download.pytorch.org/whl/cpu"
+PAQUET_TORCH = "qwen-tts==0.1.1"
+RTF_MAX_TORCH = 8.0
+CACHE = "cache"             # cache/<voix>/<empreinte du texte>.wav (TAUX), relu sans synthese
+MAX_CACHE = 4000            # fichiers par voix au plus (les plus anciens partent)
+MAX_A_PREPARER = 200
 
 # Catalogue ferme : identifiant -> (nom dit, description qui forge la voix). Generique : n'importe quel logiciel du
 # parc choisit parmi elles (Prismaforge y prend les voix de ses machines et de son chef).
@@ -110,7 +122,69 @@ def _ecrire_personnages(d, p):
 
 
 def _python(d=None):
+    if sys.platform == "win32":
+        return os.path.join(d or dossier(), "env", "Scripts", "python.exe")
     return os.path.join(d or dossier(), "env", "bin", "python")
+
+
+def moteur():
+    """"mlx" sur puce Apple, "torch" sur un processeur x86_64 (Windows ou Linux), None ailleurs (le Pi)."""
+    if puce_apple():
+        return "mlx"
+    import platform
+    if platform.machine().lower() in ("amd64", "x86_64"):
+        return "torch"
+    return None
+
+
+def _verrouiller(f, bloquant=False):
+    """Verrou exclusif sur un fichier ouvert ; OSError s'il est pris (non bloquant)."""
+    if sys.platform == "win32":
+        import msvcrt
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_LOCK if bloquant else msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(f, fcntl.LOCK_EX | (0 if bloquant else fcntl.LOCK_NB))
+
+
+def _deverrouiller(f):
+    if sys.platform == "win32":
+        import msvcrt
+        f.seek(0)
+        try:
+            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+    else:
+        import fcntl
+        fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def references(d=None):
+    """Les voix dont l'extrait de reference est la (voix/<id>.wav)."""
+    rep_ = os.path.join(d or dossier(), "voix")
+    try:
+        return sorted(n[:-4] for n in os.listdir(rep_) if n.endswith(".wav") and n[:-4] in catalogue(d))
+    except OSError:
+        return []
+
+
+def importer_references(source, d=None):
+    """Copie les extraits de reference forges sur le Mac (voix/*.wav et personnages.json, deposes sur le NAS) :
+    le PC clone les memes voix sans les forger. Rend les voix importees."""
+    import shutil
+    d = d or dossier()
+    os.makedirs(os.path.join(d, "voix"), mode=0o700, exist_ok=True)
+    if os.path.isfile(os.path.join(source, PERSONNAGES)):
+        shutil.copyfile(os.path.join(source, PERSONNAGES), os.path.join(d, PERSONNAGES))
+    faites = []
+    for n in sorted(os.listdir(source)):
+        ident = n[:-4]
+        if n.endswith(".wav") and ident in catalogue(d) and os.path.getsize(os.path.join(source, n)) < 8 << 20:
+            shutil.copyfile(os.path.join(source, n), os.path.join(d, "voix", n))
+            faites.append(ident)
+    return faites
 
 
 def _modele_present(d, nom):
@@ -121,6 +195,15 @@ def _modele_present(d, nom):
         return False
 
 
+def _chemin_modele(d, nom):
+    """Le dossier local du modele (cache de Hugging Face) : charge sans aucun appel reseau."""
+    snap = os.path.join(d, "hf", "hub", "models--" + nom.replace("/", "--"), "snapshots")
+    for r in sorted(os.listdir(snap)) if os.path.isdir(snap) else []:
+        if os.path.exists(os.path.join(snap, r, "config.json")):
+            return os.path.join(snap, r)
+    return nom
+
+
 def puce_apple():
     return sys.platform == "darwin" and os.uname().machine == "arm64"
 
@@ -128,9 +211,11 @@ def puce_apple():
 def etat(d=None):
     """{moteur, pret, rtf, raison} : environnement, modeles et vitesse mesuree suffisante."""
     d = d or dossier()
+    if moteur() == "torch":
+        return _etat_torch(d)
     e = {"moteur": "qwen3-tts-mlx", "pret": False, "rtf": None}
     if not puce_apple():
-        e["raison"] = "moteur prévu pour une puce Apple"
+        e["raison"] = "pas de moteur de voix neurale pour ce processeur"
         return e
     if not os.path.exists(_python(d)):
         e["raison"] = "pas installée"
@@ -151,9 +236,36 @@ def etat(d=None):
     return e
 
 
+def _etat_torch(d):
+    e = {"moteur": "qwen3-tts-torch", "pret": False, "rtf": None, "voix": references(d)}
+    if not os.path.exists(_python(d)):
+        e["raison"] = "pas installée"
+    elif not _modele_present(d, MODELE_BASE_TORCH):
+        e["raison"] = "modèle absent"
+    elif not e["voix"]:
+        e["raison"] = "voix de référence absentes (à importer depuis le Mac)"
+    else:
+        try:
+            with open(os.path.join(d, "mesure.json"), encoding="utf-8") as f:
+                e["rtf"] = json.load(f).get("rtf")
+        except (OSError, ValueError):
+            e["raison"] = "vitesse pas encore mesurée"
+            return e
+        if not isinstance(e["rtf"], (int, float)) or e["rtf"] > RTF_MAX_TORCH:
+            e["raison"] = "trop lente sur cette machine"
+        else:
+            e["pret"] = True
+    return e
+
+
 def noms(d=None):
     """Noms annonces au Pi avec les voix du Mac ("Neurale Camille"...), si le moteur est pret."""
-    return [PREFIXE + nom for nom, _ in catalogue(d).values()] if etat(d)["pret"] else []
+    e = etat(d)
+    if not e["pret"]:
+        return []
+    c = catalogue(d)
+    ids = e["voix"] if e.get("moteur") == "qwen3-tts-torch" else list(c)   # sans forge : celles qu'on a
+    return [PREFIXE + c[i][0] for i in ids if i in c]
 
 
 def identifiant(nom_annonce, d=None):
@@ -195,6 +307,8 @@ def installer(etape=print, d=None):
     """Environnement dedie (uv, Python 3.12), mlx-audio, modeles, voix forgees, mesure. Rend etat()."""
     import shutil
     d = d or dossier()
+    if moteur() == "torch":
+        return _installer_torch(etape, d)
     if not puce_apple():
         return etat(d)
     os.makedirs(d, mode=0o700, exist_ok=True)
@@ -216,6 +330,30 @@ def installer(etape=print, d=None):
     return etat(d)
 
 
+def _installer_torch(etape, d):
+    """Environnement dedie (Python du systeme), PyTorch pour processeur, qwen-tts, modele Base, mesure. Les voix
+    viennent du Mac (importer_references) ; sans elles, pas de mesure."""
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    env = dict(os.environ, HF_HOME=os.path.join(d, "hf"))
+    if not os.path.exists(_python(d)):
+        etape("environnement Python de la voix neurale")
+        subprocess.run([sys.executable, "-m", "venv", os.path.join(d, "env")], check=True)
+    if subprocess.run([_python(d), "-c", "import torch, qwen_tts, soundfile"], capture_output=True).returncode:
+        etape("PyTorch pour processeur et qwen-tts (environ 1 Go)")
+        subprocess.run([_python(d), "-m", "pip", "install", "-q"] + PAQUETS_TORCH + ["--index-url", INDEX_TORCH],
+                       check=True)
+        subprocess.run([_python(d), "-m", "pip", "install", "-q", PAQUET_TORCH, "soundfile"], check=True)
+    if not _modele_present(d, MODELE_BASE_TORCH):
+        etape("modele Qwen3-TTS 0.6B Base (environ 2,4 Go)")
+        code = "from huggingface_hub import snapshot_download as s\ns(%r)\n" % MODELE_BASE_TORCH
+        subprocess.run([_python(d), "-c", code], check=True, env=env)
+    if references(d):
+        etape("mesure de la vitesse")
+        subprocess.run([_python(d), os.path.abspath(__file__), "--mesurer"], check=True,
+                       env=dict(env, HF_HUB_OFFLINE="1", TRANSFORMERS_VERBOSITY="error"))
+    return etat(d)
+
+
 # --- client (Python du systeme) ---------------------------------------------------------------------------------
 
 class Indisponible(Exception):
@@ -224,17 +362,29 @@ class Indisponible(Exception):
 
 def service_vivant(d=None):
     """Vrai si un service tient son verrou de vie (il peut etre occupe a calculer et ne pas repondre)."""
-    import fcntl
     try:
-        with open(os.path.join(d or dossier(), "service.vivant"), "a") as f:
+        with open(os.path.join(d or dossier(), "service.vivant"), "a+") as f:
             try:
-                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                _verrouiller(f)
             except OSError:
                 return True
-            fcntl.flock(f, fcntl.LOCK_UN)
+            _deverrouiller(f)
             return False
     except OSError:
         return False
+
+
+UNIX = hasattr(socket, "AF_UNIX")
+ADRESSE = "service.adresse"      # sans prise Unix (Windows) : {port, jeton} du service sur 127.0.0.1, 0600
+
+
+def _adresse(d):
+    try:
+        with open(os.path.join(d, ADRESSE), encoding="utf-8") as f:
+            a = json.load(f)
+        return int(a["port"]), str(a["jeton"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 class Client:
@@ -242,11 +392,24 @@ class Client:
         self.d = d or dossier()
         self.prise = os.path.join(self.d, "service.sock")
 
+    def _prise_prete(self):
+        return os.path.exists(self.prise) if UNIX else _adresse(self.d) is not None
+
     def _demander(self, demande, delai):
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        if UNIX:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        else:
+            a = _adresse(self.d)
+            if a is None:
+                raise OSError("service de voix sans adresse")
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.settimeout(delai)
         try:
-            s.connect(self.prise)
+            if UNIX:
+                s.connect(self.prise)
+            else:
+                s.connect(("127.0.0.1", a[0]))
+                s.sendall((a[1] + "\n").encode())        # le jeton d'abord : sans lui, rien n'est lu
             s.sendall((json.dumps(demande, ensure_ascii=False) + "\n").encode())
             tampon = b""
             while not tampon.endswith(b"\n"):
@@ -263,29 +426,35 @@ class Client:
 
     def _lancer_service(self):
         """Un seul service a la fois (verrou) : le pont et un logiciel de la machine peuvent le demander ensemble."""
-        import fcntl
         if not etat(self.d)["pret"]:
             raise Indisponible("voix neurale pas prête")
-        with open(os.path.join(self.d, "service.verrou"), "w") as verrou:
-            fcntl.flock(verrou, fcntl.LOCK_EX)
+        with open(os.path.join(self.d, "service.verrou"), "a+") as verrou:
+            _verrouiller(verrou, bloquant=True)
             if service_vivant(self.d):
                 # Un service tourne deja : occupe a calculer une phrase, il ne repond pas au ping. En lancer un
                 # autre lui prenait sa prise (dix services charges en meme temps le 01/12) : on attend sa prise.
                 fin = time.time() + 120
                 while time.time() < fin and service_vivant(self.d):
-                    if os.path.exists(self.prise):
+                    if self._prise_prete():
                         return
                     time.sleep(0.5)
                 if service_vivant(self.d):
                     raise Indisponible("le service de voix ne répond pas")
             env = dict(os.environ, HF_HOME=os.path.join(self.d, "hf"), HF_HUB_OFFLINE="1",
                        TRANSFORMERS_VERBOSITY="error")
+            if not UNIX:
+                try:
+                    os.remove(os.path.join(self.d, ADRESSE))
+                except OSError:
+                    pass
+            detache = ({"creationflags": 0x00000008 | 0x08000000 | 0x00000200} if sys.platform == "win32"
+                       else {"start_new_session": True})   # Windows : detache, sans fenetre, son propre groupe
             with open(os.path.join(self.d, "service.log"), "ab") as journal:
                 subprocess.Popen([_python(self.d), os.path.abspath(__file__), "--servir"], stdin=subprocess.DEVNULL,
-                                 stdout=journal, stderr=journal, env=env, start_new_session=True)
-            fin = time.time() + 90
+                                 stdout=journal, stderr=journal, env=env, **detache)
+            fin = time.time() + (300 if moteur() == "torch" else 90)     # PyTorch charge le modele lentement
             while time.time() < fin:
-                if os.path.exists(self.prise):
+                if self._prise_prete():
                     try:
                         self._demander({"ping": True}, 5)
                         return
@@ -319,10 +488,34 @@ class Client:
                     raise Indisponible("service de voix injoignable")
                 self._lancer_service()
 
+    def preparer(self, textes, voix, delai=3600):
+        """Met ces phrases en cache pour cette voix (les dire ensuite ne coute rien) ; rend {faites, deja}."""
+        if voix not in catalogue(self.d):
+            raise Indisponible("voix inconnue : %s" % voix)
+        textes = [t[:MAX_TEXTE] for t in textes if isinstance(t, str) and t.strip()][:MAX_A_PREPARER]
+        demande = {"preparer": textes, "voix": voix}
+        for essai in (0, 1):
+            try:
+                r = self._demander(demande, delai)
+                return {"faites": r.get("faites", 0), "deja": r.get("deja", 0)}
+            except (OSError, ValueError):
+                if essai:
+                    raise Indisponible("service de voix injoignable")
+                self._lancer_service()
+
+    def en_cache(self, texte, voix):
+        return os.path.exists(_chemin_cache(self.d, voix, texte))
+
     def morceaux(self, texte, voix, taux=TAUX):
         """WAV successifs du texte decoupe (decouper()) : le premier arrive vite, la suite pendant qu'on l'ecoute."""
         for m in decouper(texte):
             yield self.synthetiser(m, voix, taux)
+
+
+def _chemin_cache(d, voix, texte):
+    import hashlib
+    cle = hashlib.sha256((" ".join(texte.split())).encode("utf-8")).hexdigest()[:32]
+    return os.path.join(d, CACHE, voix, cle + ".wav")
 
 
 # --- service (Python de l'environnement dedie) ---------------------------------------------------------------
@@ -331,6 +524,7 @@ class Service:
     def __init__(self, d):
         self.d = d
         self.base = None
+        self.invites = {}               # PyTorch : invite de clonage par voix, calculee une fois
         self.forge, self.forge_t = None, 0.0
         self.dernier = time.time()
         os.makedirs(os.path.join(d, "voix"), mode=0o700, exist_ok=True)
@@ -371,6 +565,8 @@ class Service:
         ref = os.path.join(self.d, "voix", voix + ".wav")
         if os.path.exists(ref):
             return ref
+        if moteur() == "torch":
+            raise ValueError("voix %s sans extrait de référence (à importer depuis le Mac)" % voix)
         description = catalogue(self.d)[voix][1]
         self._ecrire(ref + ".tmp.wav", self._audio(self._modele_forge().generate_voice_design(
             text=self._texte_reference(voix), language="French", instruct=description)))
@@ -378,17 +574,66 @@ class Service:
         self._liberer_forge(force=self.base is None)
         return ref
 
-    def synthetiser(self, texte, voix, taux=TAUX):
+    def _generer(self, texte, voix):
+        """L'audio (float32, TAUX Hz) de ce texte dans cette voix, par le moteur de la machine."""
         ref = self.forger(voix)
+        if moteur() == "torch":
+            import numpy as np
+            import torch
+            if self.base is None:
+                from qwen_tts import Qwen3TTSModel
+                torch.set_num_threads(max(1, (os.cpu_count() or 8) // 2))
+                self.base = Qwen3TTSModel.from_pretrained(_chemin_modele(self.d, MODELE_BASE_TORCH), device_map="cpu",
+                                                      dtype=torch.float32)
+            if voix not in self.invites:
+                self.invites[voix] = self.base.create_voice_clone_prompt(ref_audio=ref,
+                                                                         ref_text=self._texte_reference(voix))
+            wavs, sr = self.base.generate_voice_clone(text=texte, language="French",
+                                                      voice_clone_prompt=self.invites[voix])
+            a = np.asarray(wavs[0], dtype=np.float32)
+            if sr != TAUX:
+                n = int(round(len(a) * TAUX / sr))
+                a = np.interp(np.linspace(0, len(a) - 1, n), np.arange(len(a)), a).astype(np.float32)
+            return a
         if self.base is None:
             from mlx_audio.tts.utils import load_model
             self.base = load_model(MODELE_BASE)
+        return self._audio(self.base.generate(text=texte, ref_audio=ref, ref_text=self._texte_reference(voix),
+                                              lang_code="fr"))
+
+    def synthetiser(self, texte, voix, taux=TAUX):
         sortie = os.path.join(self.d, "sorties", uuid.uuid4().hex + ".wav")
+        cache = _chemin_cache(self.d, voix, texte)
+        if os.path.exists(cache):            # preparee d'avance : relue, sans synthese
+            import soundfile as sf
+            a, _sr = sf.read(cache, dtype="float32")
+            self._ecrire(sortie, a, taux)
+            return {"wav": sortie, "secondes": round(len(a) / TAUX, 2), "calcul": 0.0, "cache": True}
         t = time.time()
-        a = self._audio(self.base.generate(text=texte, ref_audio=ref, ref_text=self._texte_reference(voix),
-                                           lang_code="fr"))
+        a = self._generer(texte, voix)
         self._ecrire(sortie, a, taux)
         return {"wav": sortie, "secondes": round(len(a) / TAUX, 2), "calcul": round(time.time() - t, 2)}
+
+    def preparer(self, textes, voix):
+        """Phrases mises en cache pour cette voix (les plus anciennes partent au-dela de MAX_CACHE)."""
+        faites = deja = 0
+        rep_ = os.path.join(self.d, CACHE, voix)
+        os.makedirs(rep_, mode=0o700, exist_ok=True)
+        for texte in textes[:MAX_A_PREPARER]:
+            chemin = _chemin_cache(self.d, voix, texte)
+            if os.path.exists(chemin):
+                deja += 1
+                continue
+            self._ecrire(chemin + ".tmp.wav", self._generer(" ".join(texte.split()), voix))
+            os.replace(chemin + ".tmp.wav", chemin)
+            faites += 1
+        fichiers = sorted((os.path.getmtime(os.path.join(rep_, n)), n) for n in os.listdir(rep_) if n.endswith(".wav"))
+        for _t, n in fichiers[:max(0, len(fichiers) - MAX_CACHE)]:
+            try:
+                os.remove(os.path.join(rep_, n))
+            except OSError:
+                pass
+        return {"wav": "-", "faites": faites, "deja": deja}
 
     def essai(self, nom, description, taux=TAUX):
         """La description dite par le modele de forge : un son a ecouter, garde (essais/) pour l'enregistrement."""
@@ -450,6 +695,12 @@ class Service:
     def traiter(self, d):
         if d.get("ping"):
             return {"wav": "-"}
+        if isinstance(d.get("preparer"), list):
+            voix = d.get("voix")
+            textes = [t for t in d["preparer"] if isinstance(t, str) and 0 < len(t) <= MAX_TEXTE]
+            if voix not in catalogue(self.d) or not textes:
+                return {"erreur": "demande refusée"}
+            return self.preparer(textes, voix)
         taux = d.get("taux", TAUX)
         if taux not in TAUX_PERMIS:
             return {"erreur": "demande refusée"}
@@ -474,21 +725,35 @@ class Service:
         return self.synthetiser(texte, voix, taux)
 
     def servir(self):
-        import fcntl
-        verrou = open(os.path.join(self.d, "service.vivant"), "w")
+        verrou = open(os.path.join(self.d, "service.vivant"), "a+")
         try:
-            fcntl.flock(verrou, fcntl.LOCK_EX | fcntl.LOCK_NB)     # tenu tant que ce service vit
+            _verrouiller(verrou)                                    # tenu tant que ce service vit
         except OSError:
             return                                                  # un autre service tourne deja
-        prise = os.path.join(self.d, "service.sock")
-        try:
-            os.remove(prise)
-        except OSError:
-            pass
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        ancien = os.umask(0o077)
-        s.bind(prise)
-        os.umask(ancien)
+        jeton = None
+        if UNIX:
+            prise = os.path.join(self.d, "service.sock")
+            try:
+                os.remove(prise)
+            except OSError:
+                pass
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            ancien = os.umask(0o077)
+            s.bind(prise)
+            os.umask(ancien)
+        else:   # Windows : 127.0.0.1 seulement, port choisi par le systeme, jeton de 256 bits exige d'abord
+            import secrets
+            prise = os.path.join(self.d, ADRESSE)
+            jeton = secrets.token_hex(32)
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            s.bind(("127.0.0.1", 0))
+            if moteur() == "torch":
+                self._generer_charger()                  # le modele charge AVANT d'annoncer l'adresse (lent)
+            with open(prise + ".tmp", "w", encoding="utf-8") as f:
+                json.dump({"port": s.getsockname()[1], "jeton": jeton}, f)
+            os.replace(prise + ".tmp", prise)
         s.listen(8)
         s.settimeout(30)
         try:
@@ -501,6 +766,8 @@ class Service:
                     continue
                 with c:
                     c.settimeout(30)
+                    if jeton is not None and not self._jeton_lu(c, jeton):
+                        continue
                     tampon = b""
                     while not tampon.endswith(b"\n") and len(tampon) < 16384:
                         bloc = c.recv(4096)
@@ -523,6 +790,24 @@ class Service:
             except OSError:
                 pass
 
+    def _generer_charger(self):
+        import torch
+        from qwen_tts import Qwen3TTSModel
+        torch.set_num_threads(max(1, (os.cpu_count() or 8) // 2))
+        self.base = Qwen3TTSModel.from_pretrained(_chemin_modele(self.d, MODELE_BASE_TORCH), device_map="cpu",
+                                                      dtype=torch.float32)
+
+    @staticmethod
+    def _jeton_lu(c, jeton):
+        import hmac
+        lu = b""
+        while not lu.endswith(b"\n") and len(lu) < 80:
+            bloc = c.recv(1)
+            if not bloc:
+                return False
+            lu += bloc
+        return hmac.compare_digest(lu.strip(), jeton.encode())
+
     def _nettoyer(self):
         """Les WAV rendus que personne n'a effaces (lecteur interrompu) : plus de 10 minutes ; les essais de
         personnages pas enregistres : plus d'un jour."""
@@ -538,14 +823,19 @@ class Service:
                     pass
 
     def mesurer(self):
-        for v in VOIX:
-            self.forger(v)
-        self.synthetiser("Maintenant la fonction qui vérifie le pseudo, pour refuser les espaces en tête.", "victor")
-        r = self.synthetiser("Voyons ce que m'envoie le Mac : trois fichiers, et les tests passent. C'est propre.", "victor")
+        if moteur() == "torch":
+            voix = "victor" if "victor" in references(self.d) else references(self.d)[0]
+        else:
+            voix = "victor"
+            for v in VOIX:
+                self.forger(v)
+        self.synthetiser("Maintenant la fonction qui vérifie le pseudo, pour refuser les espaces en tête.", voix)
+        r = self.synthetiser("Voyons ce que m'envoie le Mac : trois fichiers, et les tests passent. C'est propre.", voix)
         os.remove(r["wav"])
         rtf = round(r["calcul"] / max(r["secondes"], 0.1), 2)
         with open(os.path.join(self.d, "mesure.json"), "w", encoding="utf-8") as f:
-            json.dump({"rtf": rtf, "modele": MODELE_BASE, "date": time.strftime("%Y-%m-%d %H:%M")}, f)
+            json.dump({"rtf": rtf, "modele": MODELE_BASE_TORCH if moteur() == "torch" else MODELE_BASE,
+                       "date": time.strftime("%Y-%m-%d %H:%M")}, f)
         print("rtf", rtf)
 
 
@@ -554,6 +844,8 @@ if __name__ == "__main__":
         Service(dossier()).servir()
     elif "--mesurer" in sys.argv:
         Service(dossier()).mesurer()
+    elif "--references" in sys.argv:
+        print(json.dumps(importer_references(sys.argv[sys.argv.index("--references") + 1]), ensure_ascii=False))
     elif "--installer" in sys.argv:
         print(json.dumps(installer(), ensure_ascii=False))
     else:
