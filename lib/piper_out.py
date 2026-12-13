@@ -285,12 +285,27 @@ def _pick(voice_id=None, scale_len=1.0):
 
 
 ATTENTE_SEC = 1.0
+# 2026-12-13 : un logiciel qui finissait pendant la synthese (processus termine sans stop()) laissait le ffmpeg de
+# la boucle orphelin, qui jouait sans fin jusqu'a l'extinction du Pi. La boucle meurt maintenant avec le fil qui la
+# tient (Linux : PR_SET_PDEATHSIG) et ne dure jamais plus de ATTENTE_MAX_SEC (tout systeme).
+ATTENTE_MAX_SEC = 180
+
+
+def _mourir_avec_le_fil():
+    """Dans le processus fils, avant ffmpeg : SIGTERM des que le fil parent disparait (Linux seulement)."""
+    try:
+        import ctypes
+        import signal
+        ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, int(signal.SIGTERM))   # PR_SET_PDEATHSIG
+    except Exception:  # noqa: BLE001 (autre systeme : la duree maximale suffit)
+        pass
 
 
 class Attente:
     """Boucle d'attente (2026-10-23, son "voix_en_calcul" de sons.py) pendant
     qu'une voix se calcule : elle commence apres ATTENTE_SEC sans aucun son
-    et s'arrete des que la voix parle (stop())."""
+    et s'arrete des que la voix parle (stop()), au plus tard apres ATTENTE_MAX_SEC,
+    ou quand le processus qui l'a lancee se termine."""
 
     def __init__(self, delai=ATTENTE_SEC):
         self._delai = delai
@@ -313,10 +328,14 @@ class Attente:
             try:
                 self._proc = subprocess.Popen(
                     ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin"] + entree +
-                    ["-af", "volume=0.7", "-f", "alsa", "default"],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    ["-t", str(ATTENTE_MAX_SEC), "-af", "volume=0.7", "-f", "alsa", "default"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    preexec_fn=_mourir_avec_le_fil if sys.platform.startswith("linux") else None)
             except OSError:
                 self._proc = None
+                return
+        # Ce fil reste en vie tant que la boucle doit jouer : c'est lui que le fils surveille (PDEATHSIG).
+        self._fini.wait(ATTENTE_MAX_SEC + 5)
 
     def stop(self):
         with self._garde:
