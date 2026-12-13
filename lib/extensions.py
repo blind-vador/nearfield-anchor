@@ -395,11 +395,38 @@ def _controler_bloc(b):
     return parent, pb
 
 
+def _prise_des_travaux(tid):
+    """Quand une machine a pris un travail de ce ticket (travail.pris.json, le plus tot), "jamais"
+    si ses travaux sont tous la et aucun n a ete pris, None si on ne sait pas (rien de depose, ou
+    dossiers deja ranges)."""
+    travaux = [x.get("id") for x in (_lire_json(_dossier("tickets", tid, "travaux.json"), []) or [])
+               if isinstance(x, dict)]
+    if not travaux:
+        return None
+    prises, presents = [], 0
+    for job in travaux:
+        try:
+            d = compagnon._path("travaux", job)
+        except Exception:  # noqa: BLE001
+            return None
+        if not os.path.isdir(d):
+            continue
+        presents += 1
+        pris = os.path.join(d, "travail.pris.json")
+        if os.path.exists(pris):
+            prises.append(os.path.getmtime(pris))
+    if prises:
+        return min(prises)
+    return "jamais" if presents == len(travaux) else None
+
+
 def _pris_par_le_bloc(x):
     """Ce qu un bloc retient du budget du parent : sa reservation tant qu il est ouvert ; clos,
     ce qu il a reellement pris (le plus grand de la consommation declaree au journal signe et du
     temps ecoule jusqu a sa cloture), jamais plus que sa reservation. Sans cela, des essais
-    courts epuisaient le budget du parent par leurs reservations."""
+    courts epuisaient le budget du parent par leurs reservations. Le temps ecoule ne compte que
+    depuis la prise du travail par une machine (2026-12-13 : un essai confie au Mac, jamais pris,
+    attendit 51 min ; ce temps sans travail epuisa le budget de la phase, qui fut bloquee)."""
     budget = x["budget"]
     try:
         t = _ticket(x["id"])
@@ -417,7 +444,12 @@ def _pris_par_le_bloc(x):
                 pris[cle] = max(pris[cle], v)
     debut = (t.get("charge") or {}).get("emis")
     fin = e[-1].get("emis")
-    if isinstance(debut, (int, float)) and isinstance(fin, (int, float)):
+    prise = _prise_des_travaux(x["id"])
+    if prise == "jamais":
+        pass                          # aucune machine n a travaille : seule la consommation declaree
+    elif isinstance(debut, (int, float)) and isinstance(fin, (int, float)):
+        if isinstance(prise, (int, float)):
+            debut = max(debut, prise)
         pris["secondes"] = max(pris["secondes"], fin - debut)
     else:
         pris["secondes"] = budget["secondes"]
