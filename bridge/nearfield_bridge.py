@@ -850,18 +850,71 @@ def network_identity():
     return mac, ips
 
 
+def _montages_smb():
+    """[(hote/partage en minuscules, point de montage)] des partages SMB montes (mount)."""
+    try:
+        out = subprocess.run(["mount"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    sortie = []
+    for line in out.splitlines():
+        m = re.match(r"//(\S+?) on (\S+) \((smbfs|cifs)", line)
+        if m:
+            source = m.group(1).split(";")[-1].split("@")[-1].lower()
+            sortie.append((source, m.group(2)))
+    return sortie
+
+
+def _source_du_montage(url):
+    """smb://vador@deepspace9.local/server -> deepspace9.local/server."""
+    m = re.match(r"smb://(?:[^@/]*@)?([^/]+)/([^/?#]+)", url or "")
+    return ("%s/%s" % (m.group(1), m.group(2))).lower() if m else None
+
+
+_MOUNT_PREFIXE = "/Volumes/"
+
+
+def _partage_remonte_ailleurs(card, montages=None):
+    """Le dossier du pont quand macOS a remonte le meme partage sous un autre nom (/Volumes/server-2 apres une
+    coupure reseau : 2026-12-13, le pont du Mac cherchait /Volumes/server, lancait un « mount volume » qui ne rendait
+    jamais la main, et plantait toutes les 2 minutes sans prendre ses travaux)."""
+    partage = (card or {}).get("partage") or ""
+    source = _source_du_montage((card or {}).get("montage"))
+    if not source or not partage.startswith(_MOUNT_PREFIXE):
+        return None
+    ancien = _MOUNT_PREFIXE + partage[len(_MOUNT_PREFIXE):].split("/", 1)[0]
+    for src, point in (montages if montages is not None else _montages_smb()):
+        if src == source and point != ancien:
+            chemin = point + partage[len(ancien):]
+            if os.path.isdir(os.path.dirname(chemin)):
+                return chemin
+    return None
+
+
 def find_share(card=None):
-    """Dossier du pont sur le NAS ; essaie de remonter le partage s'il manque."""
+    """Dossier du pont sur le NAS ; le cherche aussi la ou le partage est vraiment monte, puis essaie de le
+    remonter s'il manque. Un montage qui ne rend pas la main ne fait jamais tomber le pont."""
     candidates = ([card["partage"]] if card and card.get("partage") else []) + SHARE_GUESSES
     for path in candidates:
         if os.path.isdir(os.path.dirname(path)):
             os.makedirs(path, exist_ok=True)
             return path
+    ailleurs = _partage_remonte_ailleurs(card) if card else None
+    if ailleurs:
+        os.makedirs(ailleurs, exist_ok=True)
+        return ailleurs
     if card and card.get("montage") and sys.platform == "darwin":
-        subprocess.run(["osascript", "-e", 'mount volume "%s"' % card["montage"]],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        try:
+            subprocess.run(["osascript", "-e", 'mount volume "%s"' % card["montage"]],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        except (OSError, subprocess.SubprocessError) as exc:
+            print("[pont] partage %s non remonte : %s" % (card["montage"], exc), flush=True)
+            return None
         if os.path.isdir(os.path.dirname(card["partage"])):
             return card["partage"]
+        ailleurs = _partage_remonte_ailleurs(card)
+        if ailleurs:
+            return ailleurs
     return None
 
 
