@@ -101,11 +101,20 @@ class GeminiEnFlux(unittest.TestCase):
         speak.parler("Une phrase courte.", voix="gemini:Charon")
         self.assertEqual(self.syntheses, ["Une phrase courte."])
 
-    def test_morceau_manquant_arrete(self):
+    def test_morceau_manquant_suite_en_secours(self):
+        """Un morceau qui manque (quota) arrête Gemini ; la suite est dite par la voix de secours (2026-12-13 : avant,
+        elle était perdue sans le dire). La voix de secours est simulée : aucun son pendant l'essai."""
         self.panne = {2}
         texte = " ".join("Phrase numéro %d du compte rendu, assez longue pour compter." % i for i in range(12))
-        speak.parler(texte, voix="gemini:Charon")
+        dites = []
+        with mock.patch.object(speak, "_annoncer", side_effect=lambda son, t, **k: dites.append((t, k.get("choix")))), \
+                mock.patch.object(voix_sources, "secours", return_value={"moteur": "espeak", "voix": "espeak"}):
+            speak.parler(texte, voix="gemini:Charon")
         self.assertEqual(len(self.joues), 1)
+        self.assertEqual(len(dites), 1)
+        self.assertEqual(dites[0][1]["voix"], "espeak")
+        self.assertTrue(texte.endswith(dites[0][0]))
+        self.assertFalse(dites[0][0].startswith("Phrase numéro 0 "))
 
 
 class GeminiPourUneSource(unittest.TestCase):

@@ -41,8 +41,11 @@ class AttenteOrpheline(unittest.TestCase):
             os.kill(pid, 0)
         except OSError:
             return False
-        with open("/proc/%d/stat" % pid) as f:      # un zombi n'est plus là
-            return f.read().split(")")[-1].split()[0] != "Z"
+        try:
+            with open("/proc/%d/stat" % pid) as f:      # un zombi n'est plus là
+                return f.read().split(")")[-1].split()[0] != "Z"
+        except OSError:                                  # parti entre-temps
+            return False
 
     def test_meurt_avec_son_processus(self):
         r = self.lancer(DEMARRER + "print(a._proc.pid, flush=True)\nos._exit(0)\n")
