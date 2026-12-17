@@ -172,8 +172,10 @@ class _Bed:
     def _relais(self, ff, ap):
         """ffmpeg -> aplay, au volume du curseur de la commande "volume"."""
         import volumes
+        from sound_player import envoyer_pcm
         canal = "meteo" if self.name in WEATHER_SOURCES else "ambiance"
         try:
+            os.set_blocking(ap.stdin.fileno(), False)
             while True:
                 data = ff.stdout.read(RELAIS_OCTETS)
                 if not data:
@@ -181,7 +183,12 @@ class _Bed:
                 f = volumes.facteur("trains", canal)
                 if f != 1.0:
                     data = audioop.mul(data[: len(data) - len(data) % 2], 2, f)
-                ap.stdin.write(data)
+                envoyer_pcm(ap.stdin, data, time.monotonic() + 4)
+        except subprocess.TimeoutExpired:
+            print(f"[gare_ambiance] sortie son bloquée, abandon de {self.name}")
+            for proc in (ap, ff):
+                if proc.poll() is None:
+                    proc.kill()
         except (BrokenPipeError, ValueError, OSError):
             pass
         finally:
@@ -192,6 +199,9 @@ class _Bed:
             for p in (ap, ff):  # sinon ils restent zombies jusqu'au segment suivant
                 try:
                     p.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.wait()
                 except Exception:
                     pass
 

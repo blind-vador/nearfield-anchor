@@ -1,6 +1,7 @@
 import audioop
 import io
 import os
+import select
 import subprocess
 import threading
 import time
@@ -133,6 +134,19 @@ class _PcmMemoire:
         pass
 
 
+def envoyer_pcm(pipe, data, deadline):
+    """Un aplay bloqué à l'ouverture de dmix ne lit jamais son entrée."""
+    reste = memoryview(data)
+    while reste:
+        delai = min(3.0, deadline - time.monotonic())
+        if delai <= 0 or not select.select([], [pipe], [], delai)[1]:
+            raise subprocess.TimeoutExpired("aplay (écriture PCM)", max(0, delai))
+        try:
+            reste = reste[os.write(pipe.fileno(), reste):]
+        except BlockingIOError:
+            continue
+
+
 def play_sound_effect(path, timeout_sec=8, label="sound_player", reverb=False, volume=1.0, on_start=None,
                       canal=None, contenu=False, arreter=None, pcm=None, effet=None):
     """Joue un court effet sonore (mp3) sur le peripherique audio partage,
@@ -211,11 +225,12 @@ def play_sound_effect(path, timeout_sec=8, label="sound_player", reverb=False, v
         player = subprocess.Popen(
             ["aplay", "-q", "-D", AUDIO_DEVICE, "-r", str(EFFECT_RATE), "-f", "S16_LE",
              "-c", str(EFFECT_CHANNELS)], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        deadline = time.time() + timeout_sec
+        os.set_blocking(player.stdin.fileno(), False)
+        deadline = time.monotonic() + timeout_sec
         chunk = EFFECT_RATE * EFFECT_CHANNELS * 2 // 10
         if on_start is not None:
             on_start()  # le son commence vraiment maintenant (effet calcule, lecteur pret)
-        while time.time() < deadline:
+        while time.monotonic() < deadline:
             if arreter is not None and arreter():
                 interrompu = True
                 break
@@ -225,12 +240,12 @@ def play_sound_effect(path, timeout_sec=8, label="sound_player", reverb=False, v
             data = audio_lock.scale(data, canal=canal)  # canal : curseur de la commande "volume"
             if volume != 1.0:  # doublon d'ambiance joue plus bas (sncf_watch)
                 data = audioop.mul(data, 2, volume)
-            player.stdin.write(data)
-        coupe = time.time() >= deadline
+            envoyer_pcm(player.stdin, data, deadline)
+        coupe = time.monotonic() >= deadline
         if (coupe or interrompu) and decoder.poll() is None:
             decoder.kill()          # lecture plafonnee : le decodeur attendait encore son lecteur
         player.stdin.close()
-        player.wait(timeout=max(1.0, deadline - time.time() + 1))
+        player.wait(timeout=min(3.0, max(1.0, deadline - time.monotonic() + 1)))
         decoder.wait(timeout=2)
         if interrompu:
             pass
