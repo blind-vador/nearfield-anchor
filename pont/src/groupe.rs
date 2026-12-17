@@ -301,25 +301,44 @@ impl Membre {
     /// Commit d'ajout et message d'accueil des nouveaux membres. Le commit reste
     /// en attente : [`Membre::confirmer`] une fois qu'il est publié dans l'ordre
     /// du groupe, [`Membre::annuler`] s'il ne l'est pas.
+    ///
+    /// Un paquet dont l'identité est déjà dans le groupe la REMPLACE (même
+    /// commit : retrait de l'ancienne feuille, ajout de la nouvelle) : c'est le
+    /// membre qui a perdu son état et revient. Les paquets d'un appel sont soit
+    /// tous des ajouts, soit tous des remplacements.
     pub fn ajouter(&mut self, nom: &str, paquets: &[Vec<u8>]) -> Resultat<Ajout> {
         if paquets.is_empty() {
             return Err(g("aucun paquet de clés"));
         }
         let paquets: Vec<KeyPackage> = paquets.iter().map(|p| valider_paquet(p)).collect::<Resultat<_>>()?;
-        let deja: BTreeSet<String> = self.membres(nom)?.into_iter().map(|p| p.identite).collect();
-        let mut vus = BTreeSet::new();
-        for p in &paquets {
-            let id = identite_de(p.leaf_node().credential())?;
-            if deja.contains(&id) || !vus.insert(id.clone()) {
-                return Err(g(format!("{id} est déjà dans le groupe")));
-            }
-        }
-        let (fournisseur, signataire) = (&self.fournisseur, &self.signataire);
+        let (fournisseur, signataire, moi) = (&self.fournisseur, &self.signataire, &self.identite);
         let groupe = self.groupes.get_mut(nom).ok_or_else(|| g(format!("groupe inconnu : {nom}")))?;
         if groupe.pending_commit().is_some() {
             return Err(g("un commit attend déjà d'être confirmé"));
         }
-        let (commit, bienvenue, _) = groupe.add_members(fournisseur, signataire, &paquets).map_err(g)?;
+        let mut vus = BTreeSet::new();
+        let mut anciennes = Vec::new();
+        for p in &paquets {
+            let id = identite_de(p.leaf_node().credential())?;
+            if id == *moi {
+                return Err(g("on ne s'ajoute pas soi-même"));
+            }
+            if !vus.insert(id.clone()) {
+                return Err(g(format!("{id} est donné deux fois")));
+            }
+            if let Some(m) = groupe.members().find(|m| identite_de(&m.credential).ok().as_deref() == Some(id.as_str())) {
+                anciennes.push(m.index);
+            }
+        }
+        let (commit, bienvenue) = if anciennes.is_empty() {
+            let (c, b, _) = groupe.add_members(fournisseur, signataire, &paquets).map_err(g)?;
+            (c, b)
+        } else if anciennes.len() == paquets.len() {
+            let m = groupe.swap_members(fournisseur, signataire, &anciennes, &paquets).map_err(g)?;
+            (m.commit, m.welcome)
+        } else {
+            return Err(g("ajouts et remplacements à faire séparément"));
+        };
         Ok(Ajout { commit: serialiser(&commit)?, bienvenue: serialiser(&bienvenue)? })
     }
 
@@ -552,6 +571,27 @@ mod tests {
             autre => panic!("{autre:?}"),
         }
         assert_eq!(b.membres("equipe-1").unwrap().len(), 2);
+
+        // Bob perd son état : un nouveau Bob revient, Alice le remplace.
+        let mut b2 = Membre::nouveau("bob").unwrap();
+        let ajout = a.ajouter("equipe-1", &[b2.paquet().unwrap()]).unwrap();
+        a.confirmer("equipe-1").unwrap();
+        b2.rejoindre(&ajout.bienvenue).unwrap();
+        let ids: Vec<String> = a.membres("equipe-1").unwrap().into_iter().map(|p| p.identite).collect();
+        assert_eq!(ids.len(), 2);
+        assert_eq!(a.membres("equipe-1").unwrap().iter().find(|p| p.identite == "bob").unwrap().cle, b2.cle_signature());
+        match b.recevoir(&ajout.commit, tout_accepter).unwrap() {
+            Recu::Commit { changement, exclu: true, .. } => {
+                assert_eq!(changement.retires[0].identite, "bob");
+                assert_eq!(changement.ajoutes[0].identite, "bob");
+            }
+            autre => panic!("{autre:?}"),
+        }
+        let m = b2.chiffrer("equipe-1", b"de retour").unwrap();
+        match a.recevoir(&m, tout_accepter).unwrap() {
+            Recu::Application { donnees, .. } => assert_eq!(donnees, b"de retour"),
+            autre => panic!("{autre:?}"),
+        }
     }
 
     #[test]
