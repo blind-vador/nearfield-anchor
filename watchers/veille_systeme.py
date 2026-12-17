@@ -78,11 +78,13 @@ def _une_fois(cle, ecart):
     return True
 
 
-def _jouer(evenement, texte=None):
+def _jouer(evenement, texte=None, encore=None):
     chemin = sons.chemin(evenement)
     _log(f"{evenement}" + (f" : {texte}" if texte else ""))
     lock = audio_lock.acquire()
     try:
+        if encore and not encore():
+            return
         if texte:
             speak_with_lead_sound(chemin, texte, sound_timeout_sec=30, label="veille_systeme", source="systeme")
         elif chemin:
@@ -274,7 +276,8 @@ class _Wifi:
 
     def _reparer(self):
         try:
-            _jouer(None, dire("systeme_veille.wifi_decroche"))
+            # La voix distante peut attendre le reseau en panne.
+            _plus_tard(_jouer, None, dire("systeme_veille.wifi_decroche"), lambda: self._en_cours)
             for geste, attente in zip(("pilote", "bus"), WIFI_ATTENTE_SEC):
                 _log(f"puce Wi-Fi calee : wifi-repare {geste}")
                 sortie = subprocess.run(["sudo", "-n", "/usr/local/sbin/wifi-repare", geste],
@@ -284,7 +287,7 @@ class _Wifi:
                 with self._garde:
                     self._erreurs = []
                 if self._attendre(attente):
-                    _jouer(None, dire("systeme_veille.wifi_revenu"))
+                    _plus_tard(_jouer, None, dire("systeme_veille.wifi_revenu"))
                     return
             try:
                 dernier = os.path.getmtime(WIFI_REDEMARRAGE)

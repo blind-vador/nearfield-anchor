@@ -32,6 +32,38 @@ def lire(stream, n, silence_s=5.0):
     return b"".join(chunks)
 
 
+def fermer_groupe(groupe, ident):
+    """Apres la fin du cycle, uniquement ses lecteurs radio encore presents."""
+    import signal
+    programmes = {"rtl_tcp", "rtl_power", "rtl_fm", "rtl_sdr", "rtl_433", "rtl_airband",
+                  "dump1090", "dumpvdl2", "acarsdec", "dec406", "welle-cli"}
+
+    def present(pid):
+        try:
+            if os.getsid(pid) != groupe or os.getpgid(pid) != groupe:
+                return False
+            with open(f"/proc/{pid}/comm") as f:
+                return f.read().strip() in programmes
+        except OSError:
+            return False
+
+    if groupe <= 1 or groupe == os.getpgrp():
+        return
+    restants = [int(n) for n in os.listdir("/proc") if n.isdigit() and present(int(n))]
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for pid in restants:
+            if present(pid):
+                try:
+                    os.kill(pid, sig)
+                    print(f"[radio_watch] cle {ident}, lecteur residuel {pid} : {sig.name}", flush=True)
+                except ProcessLookupError:
+                    pass
+        if sig == signal.SIGTERM and restants:
+            fin = time.monotonic() + 4
+            while time.monotonic() < fin and any(present(pid) for pid in restants):
+                time.sleep(.1)
+
+
 def arreter(proc, nom="programme radio", delai_s=5.0):
     """Arrete proprement un programme radio qui ecrit dans un tuyau (2026-10-07).
     Sans lecteur, le tuyau se remplit en quelques millisecondes : le programme

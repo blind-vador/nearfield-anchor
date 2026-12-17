@@ -25,6 +25,7 @@ Voix Microsoft (reglages console.json, commande "voix") :
 """
 import chemins
 import asyncio
+from contextlib import aclosing
 import audioop
 import hashlib
 import os
@@ -272,9 +273,11 @@ def _rk(choix):
 
 async def _stream(text, voice, rate):
     rate, _, pitch = rate.partition("~")
-    async for chunk in edge_tts.Communicate(text, voice, rate=rate, pitch=pitch or "+0Hz").stream():
-        if chunk["type"] == "audio":
-            yield chunk["data"]
+    flux = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch or "+0Hz").stream()
+    async with aclosing(flux):
+        async for chunk in flux:
+            if chunk["type"] == "audio":
+                yield chunk["data"]
 
 
 def _synthesize(text, voice, rate):
@@ -550,14 +553,20 @@ class Cloud:
         complete = False
 
         async def pump():
-            async for part in _stream(self.text, self.voice, self.rate):
+            try:
+                async with aclosing(_stream(self.text, self.voice, self.rate)) as flux:
+                    async for part in flux:
+                        if self._cancel:
+                            return False
+                        self._player.stdin.write(part)
+                        self._player.stdin.flush()
+                        data.extend(part)
+                        self._audio = True
+                return True
+            finally:
+                # Laisser aiohttp terminer la fermeture TLS avant asyncio.run.
                 if self._cancel:
-                    return False
-                self._player.stdin.write(part)
-                self._player.stdin.flush()
-                data.extend(part)
-                self._audio = True
-            return True
+                    await asyncio.sleep(.25)
         try:
             complete = asyncio.run(asyncio.wait_for(pump(), timeout=max(STREAM_TIMEOUT_SEC,
                                                                         espeak_out.duree_max(self.text))))

@@ -717,10 +717,29 @@ def scan_window(window, dwell_sec=25):
     (meme dongle que radio_watch.py -- appele depuis la meme boucle
     sequentielle, jamais en parallele)."""
     _reprise.clear()
-    config_path = f"{AIRBAND_CONFIG_DIR}/airband_{window['name']}.conf"
-    with open(config_path, "w") as f:
-        f.write(_build_config(window))
+    # Chaque cycle reserve ses ports avant de lancer le decodeur. Aucune
+    # collision entre deux passages simultanes, meme sur la meme fenetre.
+    import tempfile
+    from contextlib import ExitStack
+    with ExitStack() as stack:
+        socks, canaux = {}, []
+        try:
+            for freq_hz, _ in window["channels"]:
+                sock = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
+                sock.bind(("127.0.0.1", 0))
+                socks[sock] = freq_hz
+                canaux.append((freq_hz, sock.getsockname()[1]))
+        except OSError as exc:
+            print(f"[airband_bridge] ports locaux indisponibles pour {window['name']} : {exc}")
+            return False
+        dossier = stack.enter_context(tempfile.TemporaryDirectory(dir=AIRBAND_CONFIG_DIR))
+        config_path = dossier + "/airband.conf"
+        with open(config_path, "w") as f:
+            f.write(_build_config(dict(window, channels=canaux)))
+        return _ecouter(window, dwell_sec, socks, config_path)
 
+
+def _ecouter(window, dwell_sec, socks, config_path):
     proc = subprocess.Popen(
         [AIRBAND_BIN, "-F", "-e", "-c", config_path],
         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
@@ -729,13 +748,7 @@ def scan_window(window, dwell_sec=25):
     stderr_thread = threading.Thread(target=_drain_stderr, args=(proc, stderr_tail), daemon=True)
     stderr_thread.start()
 
-    socks = {}
     try:
-        for freq_hz, port in window["channels"]:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.bind(("127.0.0.1", port))
-            socks[s] = freq_hz
-
         if proc.poll() is not None:
             print(f"[airband_bridge] rtl_airband n'a pas demarre ({window['name']}) : {''.join(stderr_tail[-5:])}")
             return False
@@ -779,10 +792,5 @@ def scan_window(window, dwell_sec=25):
                                   window_name=window["name"])
         return False
     finally:
-        for s in socks:
-            try:
-                s.close()
-            except Exception:
-                pass
         from lecture_flux import arreter
         arreter(proc, "rtl_airband", delai_s=AIRBAND_PROC_STOP_TIMEOUT_SEC)
