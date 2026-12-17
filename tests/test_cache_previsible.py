@@ -59,6 +59,19 @@ class Cache(unittest.TestCase):
             self.assertEqual(play.call_count, 1)
             self.assertEqual(synthese.call_count, 1)
 
+    def test_echec_isole(self):
+        with patch.object(speak, "_do_synthesize", side_effect=ValueError("test")), patch.object(
+                vs, "noter_microsoft") as etat:
+            speak._synthesize_edge_tts("test", [None], ["A"], fond=True)
+            etat.assert_not_called()
+
+    def test_fichier_en_cours(self):
+        c = dict(moteur="piper", voix="piper:google#fr", aleatoire=True)
+        dossier = Path(speak._repetitive_cache_dir("test"))
+        dossier.mkdir()
+        (dossier / "piper-google#fr.wav.1.tmp.wav").touch()
+        self.assertIsNone(speak._echantillon("test", c))
+
     def test_reecriture(self):
         self.replace(prep, "_textes_distants", lambda: [(t, ("alertes", "radio")) for t in ("Jour", "Jour", "Nuit")])
         jobs = list(prep._manquants())

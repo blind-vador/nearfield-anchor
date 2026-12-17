@@ -132,7 +132,7 @@ async def _do_synthesize(text, voice, path, rate="+0%", pitch="+0Hz"):
                            timeout=EDGE_TTS_TIMEOUT_SEC)
 
 
-def _synthesize_edge_tts(text, result_holder, candidate_voices=None, rate="+0%", pitch="+0Hz"):
+def _synthesize_edge_tts(text, result_holder, candidate_voices=None, rate="+0%", pitch="+0Hz", fond=False):
     """Tourne dans un thread separe -- genere l'audio via le service cloud
     de Microsoft Edge (voix tiree au hasard parmi candidate_voices, ou
     EDGE_TTS_VOICES en entier par defaut) et stocke (chemin, voix) dans
@@ -150,7 +150,8 @@ def _synthesize_edge_tts(text, result_holder, candidate_voices=None, rate="+0%",
             os.remove(path)
     except Exception as exc:
         print(f"[speak] synthese cloud (edge-tts) echouee : {str(exc)[:120]}")
-        voix_sources.noter_microsoft(False)
+        if not fond:
+            voix_sources.noter_microsoft(False)
         voix_sources.erreur_microsoft(exc)
         if path and os.path.exists(path):
             try:
@@ -243,7 +244,8 @@ def _echantillon(text, choix):
     piper = choix["moteur"] == "piper"
     ext = ".wav" if piper else ".mp3"
     pool = [n for n in names if n.startswith(PIPER_PREFIX) == piper and n.endswith(suf + ext)
-            and (suf or "@" not in n) and voix_sources.echantillon_permis(n, choix, suf)]
+            and not n.endswith(".tmp.wav") and (suf or "@" not in n)
+            and voix_sources.echantillon_permis(n, choix, suf)]
     return os.path.join(folder, random.choice(pool)) if pool else None
 
 
@@ -453,7 +455,7 @@ def preparer(text, voix=None, debit=None, source="logiciels"):
     return preparer_choix(text, choix)
 
 
-def preparer_choix(text, choix):
+def preparer_choix(text, choix, fond=False):
     """Choix deja resolu, sans nouveau tirage ni substitution de voix."""
     if _echantillon(text, choix):
         return True
@@ -465,7 +467,7 @@ def preparer_choix(text, choix):
     if choix["moteur"] == "piper":
         return bool(piper_sample(text, choix))
     holder = [None]
-    _synthesize_edge_tts(text, holder, [choix["voix"]], choix["debit"], choix["hauteur"])
+    _synthesize_edge_tts(text, holder, [choix["voix"]], choix["debit"], choix["hauteur"], fond)
     if not holder[0]:
         return False
     audio_path, _ = holder[0]

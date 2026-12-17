@@ -196,7 +196,7 @@ def _fabriquer(texte, c, path, console):
     if os.path.isfile(path):
         return True
     if not console:
-        return speak.preparer_choix(texte, c)
+        return speak.preparer_choix(texte, c, fond=True)
     if c["moteur"] == "edge":
         audio = voix._synthesize(texte, c["voix"], voix._rk(c))
         if audio:
@@ -212,7 +212,7 @@ def _distantes():
     import collections
     import voix_sources as vs
     delais = {"microsoft": 2, "google": 30, "gemini": 15}
-    prochain = {}
+    prochain, indisponible = {}, {}
     while True:
         _relire.clear()
         try:
@@ -222,19 +222,29 @@ def _distantes():
                     break
                 files[vs.fournisseur(job[1]["voix"])].append(job)
             print("[voix_preparation] distantes manquantes", {f: len(q) for f, q in files.items()})
-            while files and not _relire.is_set():
+            # Revoir les echecs et les voix revenues sans attendre la fin d'un gros catalogue.
+            bilan = time.monotonic() + 1800
+            while files and not _relire.is_set() and time.monotonic() < bilan:
                 f = min(files, key=lambda k: prochain.get(k, 0))
                 if _relire.wait(max(0, prochain.get(f, 0) - time.monotonic())):
                     break
                 job = files[f].popleft()
                 if not files[f]:
                     del files[f]
+                voix = job[1]["voix"]
+                if indisponible.get(voix, 0) > time.monotonic():
+                    continue
                 try:
                     ok = _fabriquer(*job)
                 except Exception as exc:
                     print(f"[voix_preparation] {f} : {exc!r}")
                     ok = False
-                prochain[f] = time.monotonic() + (delais[f] if ok else 300)
+                if not ok:
+                    print(f"[voix_preparation] pause de 5 min pour {voix}")
+                    indisponible[voix] = time.monotonic() + 300
+                prochain[f] = time.monotonic() + delais[f]
+            if files:
+                continue
         except Exception as exc:
             print(f"[voix_preparation] preparation distante : {exc!r}")
         _relire.wait(PAUSE_DONE_SEC)
