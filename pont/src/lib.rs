@@ -18,12 +18,14 @@
 //! - [`migration`]   : passage de la v1 à la v2 sans nouvel appairage.
 //! - [`messages`]    : liste fermée des messages du canal.
 //! - [`transport`]   : session Noise XX authentifiée par certificat.
+//! - [`groupe`]      : chiffrement de groupe MLS (RFC 9420) par OpenMLS.
 
 pub mod appairage;
 pub mod certificat;
 pub mod cles;
 pub mod enveloppe;
 pub mod erreur;
+pub mod groupe;
 pub mod jcs;
 pub mod journal;
 pub mod messages;
