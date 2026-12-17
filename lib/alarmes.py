@@ -7,8 +7,7 @@ l'utilisateur tape "compris" a la console (acquitter()).
   - le message est synthetise a chaque changement (voix de la source : Microsoft, Piper,
     Mac, Google...), garde dans CACHE_DIR le temps de l'alarme, puis rejoue
     tel quel : aucun nouveau calcul tant qu'elle dure ;
-  - la voix part sur un temps de la sonnerie (multiples d'une demi-sonnerie),
-    jamais sur elle-meme : apres la fin du message, au temps suivant ; la
+  - apres chaque message, au moins dix secondes de sonnerie seule ; la
     sonnerie baisse (SOUS_LA_VOIX) le temps qu'elle parle ;
   - sans limite de duree, nuit comprise (choix de l'utilisateur, 2026-10-24) ;
   - deux autres formes : une_fois=True, un seul tour (sonnerie et message
@@ -50,6 +49,7 @@ SOUS_LA_VOIX = 0.45
 SOURCE_AUDIO = "alertes"
 RATE = 44100
 CANAUX = 2
+PAUSE_VOCALE_SEC = 10
 _une_a_la_fois = threading.Lock()         # un seul son d'alarme a la fois dans ce service
 _en_cours = set()                         # evenements deja en file ou qui sonnent, dans ce service
 
@@ -166,8 +166,29 @@ def _voix(texte, source):
     return None
 
 
+def boucle_meteo(son, texte, duree, label, annoncer, conseil=False):
+    """Meteo et crues utilisent un jingle avant la phrase, sans mixage."""
+    import sound_player
+    fin = time.time() + duree
+    intervalle = None
+    while time.time() < fin:
+        annoncer(son, texte, sound_timeout_sec=90, label=label, repetitive=True)
+        if conseil or time.time() < fin:
+            if intervalle is None:
+                pcm = _pcm(son)
+                intervalle = (np.resize(pcm, PAUSE_VOCALE_SEC * RATE * CANAUX)
+                              .astype(np.int16).tobytes() if pcm is not None else b"")
+            debut = time.monotonic()
+            if intervalle:
+                sound_player.play_sound_effect(son, timeout_sec=PAUSE_VOCALE_SEC + 3,
+                                               label=label, pcm=intervalle)
+            time.sleep(max(0, PAUSE_VOCALE_SEC - (time.monotonic() - debut)))
+        else:
+            break
+
+
 def _sonner(sonnerie, voix, debut, une_fois=False, controle=None):
-    """Sonnerie en boucle, voix par-dessus a chaque demi-sonnerie, jusqu'au
+    """Sonnerie en boucle, voix par-dessus jusqu'au
     "compris" ; rend "compris". une_fois : un seul tour (la sonnerie, et le
     message une fois), rend "fini"."""
     alarme = _pcm(sonnerie)
@@ -191,11 +212,11 @@ def _sonner(sonnerie, voix, debut, une_fois=False, controle=None):
             if _acquittee(debut):
                 resultat = "compris"
                 break
-            if controle:
-                raison = controle()
-                if raison and (raison != "actualiser" or voix_debut is None):
-                    resultat = raison
-                    break
+            raison = controle() if controle else None
+            pause_finie = voix_debut is None and (not voix_dite or pos >= prochaine)
+            if raison and (raison != "actualiser" or pause_finie):
+                resultat = raison
+                break
             if une_fois and pos >= n and (parole is None or voix_dite):
                 resultat = "fini"
                 break
@@ -210,7 +231,7 @@ def _sonner(sonnerie, voix, debut, une_fois=False, controle=None):
             else:
                 a = alarme[idx % n]
             if parole is not None and not (une_fois and voix_dite):
-                if voix_debut is None and pos + morceau > prochaine:
+                if voix_debut is None and pos + morceau > prochaine and raison != "actualiser":
                     voix_debut = prochaine
                 if voix_debut is not None:
                     decal = pos - voix_debut
@@ -223,7 +244,7 @@ def _sonner(sonnerie, voix, debut, une_fois=False, controle=None):
                     a = a * gain + v
                     if decal + morceau >= len(parole):
                         fin_voix = voix_debut + len(parole)
-                        prochaine = (fin_voix // demi + 1) * demi
+                        prochaine = fin_voix + PAUSE_VOCALE_SEC * RATE * CANAUX
                         voix_debut = None
                         voix_dite = True
             data = np.clip(a, -32768, 32767).astype(np.int16).tobytes()
@@ -236,7 +257,7 @@ def _sonner(sonnerie, voix, debut, une_fois=False, controle=None):
             lecteur.stdin.close()
         except OSError:
             pass
-        if resultat != "fini":
+        if resultat not in ("fini", "actualiser"):
             lecteur.terminate()  # "compris" : on coupe net, sans attendre la fin du tampon
         try:
             lecteur.wait(timeout=5)

@@ -569,6 +569,20 @@ def _trames_freq():
         return {}
 
 
+def _reference(vues):
+    return max((f for f in FREQUENCIES if isinstance(vues.get(f), (int, float))),
+               key=vues.get, default=None)
+
+
+def _frequence(index, vues):
+    # Une visite sur deux pour la derniere bande productive, sans exclure les autres.
+    ref = _reference(vues)
+    if ref and len(FREQUENCIES) > 1 and 0 <= time.time() - vues[ref] < 86400:
+        autres = [f for f in FREQUENCIES if f != ref]
+        return ref if index % 2 == 0 else autres[(index // 2) % len(autres)]
+    return FREQUENCIES[index % len(FREQUENCIES)]
+
+
 def _compter_fenetre(freq, trames, ecoute_ok):
     """Compteurs pour veille_systeme.
 
@@ -577,6 +591,25 @@ def _compter_fenetre(freq, trames, ecoute_ok):
              presque jamais rien ici, elles gonflaient le compte). Le mode
              restreint, qui saute les ecoutes, ne compte pas (2026-10-24).
     ratees : ecoutes ou rtl_433 s'est arrete avant l'heure, de suite."""
+    import recepteurs
+    ident = recepteurs.moi() or ""
+    print(f"[capteurs] cle={ident} freq={freq} trames={trames} ecoute_ok={ecoute_ok}", flush=True)
+    chemin = FENETRES_VIDES + ".cle"
+    try:
+        with open(chemin) as f:
+            precedente = f.read().strip()
+    except OSError:
+        precedente = None
+    if precedente != ident:
+        _compteur(FENETRES_VIDES, False)
+        _compteur(FENETRES_RATEES, False)
+    try:
+        with open(chemin + ".tmp", "w") as f:
+            f.write(ident)
+        os.replace(chemin + ".tmp", chemin)
+    except OSError as exc:
+        print(f"[capteurs] suivi de la cle impossible : {exc}", flush=True)
+        return
     _compteur(FENETRES_RATEES, not ecoute_ok)
     if not ecoute_ok:
         return
@@ -589,7 +622,7 @@ def _compter_fenetre(freq, trames, ecoute_ok):
         except OSError:
             pass
         _compteur(FENETRES_VIDES, False)
-    elif time.time() - vues.get(freq, 0) < FREQ_VIVANTE_SEC:
+    elif freq == _reference(vues) and 0 <= time.time() - vues[freq] < FREQ_VIVANTE_SEC:
         _compteur(FENETRES_VIDES, True)
 
 
@@ -600,7 +633,7 @@ _son_fin = {"t": 0.0}
 def scan_window(dwell_sec=30):
     """Une passe rtl_433, sur la frequence suivante. Rend True si annonce."""
     global _next
-    freq = FREQUENCIES[_next % len(FREQUENCIES)]
+    freq = _frequence(_next, _trames_freq())
     _next += 1
     try:
         taux = ["-s", SAMPLE_RATES[freq]] if freq in SAMPLE_RATES else []

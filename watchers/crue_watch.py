@@ -79,9 +79,9 @@ def _speak_initial_alert(level, advice_text=None):
     short_text = dire("crue.alerte", v1=COLOR_NAMES[level], PHENOMENON_LABEL=PHENOMENON_LABEL)
     lock = audio_lock.acquire()
     try:
-        deadline = time.time() + ALARM_LOOP_DURATION_SEC
-        while time.time() < deadline:
-            speak_with_lead_sound(sound_path, short_text, sound_timeout_sec=90, label="crue_watch", repetitive=True)
+        import alarmes
+        alarmes.boucle_meteo(sound_path, short_text, ALARM_LOOP_DURATION_SEC, "crue_watch",
+                             speak_with_lead_sound, conseil=bool(advice_text))
         if advice_text:
             speak(advice_text, repetitive=True)
     finally:
