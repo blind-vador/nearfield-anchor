@@ -121,9 +121,11 @@ class _Tracker:
         self.thread = threading.Thread(target=self._run, daemon=True)
 
     def _run(self):
+        prochain = 0
         while True:
-            if not self.devices:
-                self.devices = _keyboard_devices()
+            if not self.devices or time.monotonic() >= prochain:
+                self.devices = _keyboard_devices(self.devices)
+                prochain = time.monotonic() + 3
                 if not self.devices:
                     time.sleep(2)
                     continue
@@ -134,7 +136,11 @@ class _Tracker:
                         if event.type == evdev.ecodes.EV_KEY:
                             self._key(event)
                 except OSError:
-                    self.devices = []  # clavier debranche : on re-scannera
+                    dev.close()
+                    self.devices.remove(dev)
+                    self.held.clear()
+                    self.last = (0.0, frozenset())
+                    prochain = 0
                     break
 
     def _key(self, event):
@@ -223,15 +229,24 @@ def sequence_name(seq):
     return dire("touches.inconnue")
 
 
-def _keyboard_devices():
-    devices = []
+def _keyboard_devices(existing=()):
+    devices = list(existing)
+    connus = {dev.path for dev in devices}
     for path in evdev.list_devices():
-        dev = evdev.InputDevice(path)
-        name = dev.name.lower()
-        if "hdmi" in name or "rtl" in name:
+        if path in connus:
             continue
-        if evdev.ecodes.EV_KEY in dev.capabilities():
-            devices.append(dev)
+        dev = None
+        try:
+            dev = evdev.InputDevice(path)
+            name = dev.name.lower()
+            if "hdmi" not in name and "rtl" not in name and evdev.ecodes.EV_KEY in dev.capabilities():
+                devices.append(dev)
+                dev = None
+        except OSError:
+            pass  # le périphérique peut disparaître entre la liste et l'ouverture
+        finally:
+            if dev is not None:
+                dev.close()
     return devices
 
 
