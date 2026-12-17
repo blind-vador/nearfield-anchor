@@ -27,6 +27,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import commands  # noqa: E402
 import keys  # noqa: E402
 import matcher  # noqa: E402
+import refroidissement_cmd
+import refroidissement
 import archives  # noqa: E402
 import bilan  # noqa: E402
 import journal  # noqa: E402
@@ -294,6 +296,8 @@ def _match(line):
         and {"piece", "pieces"} & set(tokens[1:])
     ):
         return next(c for c in commands.COMMANDS if c.name == "pièces"), 100
+    if refroidissement_cmd.concerne(tokens):
+        return next(c for c in commands.COMMANDS if c.name == "refroidissement"), 100
     return matcher.match(line, commands.COMMANDS)
 
 
@@ -327,6 +331,8 @@ def run_command(line, key_source, last_response):
             return cmd.handler(announce)
         # Sans handler direct (reapprendre...) : la confirmation est acquise,
         # on continue vers le traitement par nom ci-dessous.
+    if cmd.name == "refroidissement":
+        return refroidissement_cmd.run(line, key_source, voix.say, out)
     import imprimante_cmd
     if imprimante_cmd.handles(cmd.name):
         return imprimante_cmd.run(cmd.name, line, key_source, voix.say, out, read_line)
@@ -580,11 +586,13 @@ def run_command(line, key_source, last_response):
 
 
 def main():
+    import threading
     fd = sys.stdin.fileno()
     saved = termios.tcgetattr(fd)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     tty.setraw(fd)
     try:
+        threading.Thread(target=refroidissement.regulation.surveiller, daemon=True, name="ventilation").start()
         welcome = conseils.intro("accueil", dire("console.accueil"), dire("console.accueil_consigne"))
         out(f"\n{welcome}\n> ")
         try:  # capture tuee avec l'ancienne console : le son ne doit pas rester dans la boucle
@@ -624,6 +632,7 @@ def main():
     except EOFError:
         pass
     finally:
+        refroidissement.regulation.fermer()
         voix.stop()
         termios.tcsetattr(fd, termios.TCSADRAIN, saved)
 
