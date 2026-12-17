@@ -217,7 +217,7 @@ def _relacher():
     avant = _etat.get("avant") or {}
     try:
         r = avant.get("restreint") or {}
-        restreint.save(bool(r.get("actif")), list(r.get("cibles") or []))
+        restreint.save(bool(r.get("actif")), list(r.get("cibles") or []), r.get("antennes"))
         if avant.get("tempo") and not tempo.regler(avant["tempo"]):
             # NAS absent : on garde "avant", on reessaiera au prochain tour au lieu de perdre la vitesse.
             print("[alerte_avion] vitesse d'avant pas encore rendue, NAS inaccessible")

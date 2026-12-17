@@ -217,7 +217,7 @@ def _tisser(forts, moyens):
     return out
 
 
-def plan_cycle(windows, sweeps):
+def plan_cycle(windows, sweeps, autorise=None):
     """Liste d'etapes (genre, objet, cible, duree d'ecoute, piqure avions)."""
     state, ctx, now = _load(), air_context(), time.time()
     try:  # tempo (lib/tempo.py) : regle COMMENT on parcourt, pas QUOI viser
@@ -240,7 +240,7 @@ def plan_cycle(windows, sweeps):
         steps.append(["airband", w, w["name"], dwell, air])
         extra.append(dwell - base)
     for name, base in DATA_WINDOWS.items():
-        if _disabled(name):
+        if (autorise and not autorise(name)) or _disabled(name):
             continue
         total, _, air = pressure(name, state, ctx)
         since = now - state.get(name, {}).get("last_visit", 0)

@@ -3,14 +3,15 @@ que le scanner a le droit d'ecouter (lib/restreint.py).
 
   fleches haut / bas       parcourir
   Espace                   cocher / decocher
-  T                        tout decocher
+  Tab / Maj+Tab            changer de cle
+  T                        tout decocher sur cette cle
   Entree                   enregistre ; le mode restreint s'allume s'il y a
                            au moins une case cochee, sinon il s'arrete
   Echap                    ferme sans rien changer
 "restreint arret" (ou "mode normal") : le scanner reprend tout, les cases
 restent gardees pour la prochaine fois.
 """
-import sys
+import recepteurs
 
 
 import conseils  # noqa: E402
@@ -37,43 +38,80 @@ def run(line, key_source, say, out):
     conf = restreint.load(fresh=True)
     items = restreint.cibles()
     if words & OFF_WORDS:
-        restreint.save(False, conf.get("cibles", []))
+        restreint.save(False, conf.get("cibles", []), conf.get("antennes"))
         return dire("restreint.arrete")
     if not items:
         return dire("restreint.pas_de_cibles")
-    checked = set(conf.get("cibles", []))
-    pos = 0
-    consigne = dire("restreint.consigne")
-    state = _summary(checked, items) if restreint.actif() else dire("restreint.inactif")
-    intro = conseils.intro("restreint", dire("restreint.titre"), consigne)
+    registre = recepteurs.lire()
+    cles = recepteurs.utilisables(recepteurs.detecter(), registre)
+    # Sans cle branchee, conserver les profils individuels existants.
+    ids = cles or list(conf.get("antennes", {})) or [None]
+    profils = {i: set(v) for i, v in conf.get("antennes", {}).items()}
+    noms = {i: recepteurs.nom_parle(i, registre["cles"].get(i)) if i else "Toutes les antennes"
+            for i in ids}
+    for i in ids:
+        profils.setdefault(i, set(restreint.selection(conf, i)))
+    index = pos = 0
+    consigne = ("Tab pour changer d’antenne, Maj Tab pour revenir. Haut et bas pour parcourir, "
+                "espace pour cocher ou décocher. T vide cette antenne. Sans case cochée, "
+                "elle balaie normalement. Entrée valide toutes les antennes. Échap annule. F1 pour l’aide.")
+    intro = conseils.intro("restreint_antennes", dire("restreint.titre"), consigne)
+
+    def titre():
+        return f"Antenne {index + 1} sur {len(ids)}, {noms[ids[index]]}."
+
+    def interdit():
+        ident = ids[index]
+        cible = items[pos]["nom"]
+        return (ident and cible not in ("relais", "stations", "actives")
+                and recepteurs.niveau(ident, cible, registre) == 0)
+
+    def ligne():
+        texte = _say_item(items[pos], profils[ids[index]])
+        return texte + (". Niveau zéro dans antennes." if interdit() else "")
+
+    def bilan(ident):
+        choix = profils[ident]
+        return _summary(choix, items) if choix else "Balayage normal."
+
     import voix
-    textes = [intro, state, consigne, dire("restreint.rien_change"), dire("restreint.tout_decoche"),
-              dire("restreint.aide_courte"), dire("restreint.arrete")]
-    for item in items:
-        textes.append(_say_item(item, {item["nom"]}))
-        textes.append(_say_item(item, set()))
-    voix.prechauffer(textes)
-    out(intro + "\n")
-    say(f"{intro} {state} {_say_item(items[pos], checked)}")
+    voix.prechauffer([intro, consigne, dire("restreint.rien_change"), dire("restreint.arrete")]
+                     + [_say_item(item, cases) for item in items for cases in (set(), {item["nom"]})])
+    etat = bilan(ids[index]) if conf.get("actif") else dire("restreint.inactif")
+    annonce = f"{intro} {titre()} {etat} {ligne()}"
+    out(annonce + "\n")
+    say(annonce)
     for key in key_source:
+        ident = ids[index]
+        checked = profils[ident]
         if key == "\x1b":
             return dire("restreint.rien_change")
-        if key in (UP, DOWN):
+        if key in ("\t", "\x1b[Z"):
+            index = (index + (1 if key == "\t" else -1)) % len(ids)
+            text = f"{titre()} {ligne()}"
+        elif key in (UP, DOWN):
             pos = (pos + (-1 if key == UP else 1)) % len(items)
-            text = _say_item(items[pos], checked)
+            text = ligne()
         elif key == " ":
-            checked ^= {items[pos]["nom"]}
-            text = _say_item(items[pos], checked)
+            cible = items[pos]["nom"]
+            if interdit() and cible not in checked:
+                text = "Niveau zéro. Active cette cible dans la commande antennes avant de la cocher."
+            else:
+                checked ^= {cible}
+                text = ligne()
         elif key in ("t", "T"):
-            checked = set()
-            text = dire("restreint.tout_decoche")
+            checked.clear()
+            text = f"{titre()} Aucune case cochée. Balayage normal après validation."
         elif key in ("\r", "\n"):
-            restreint.save(bool(checked), checked)
-            return _summary(checked, items) if checked else dire("restreint.arrete")
+            if ids != [None]:
+                restreint.save(any(profils.values()), [], profils)
+            else:
+                restreint.save(bool(checked), checked, conf.get("antennes"))
+            return " ".join(f"{noms[i]}. {bilan(i)}" for i in ids)
         elif conseils.is_help(key):
             text = consigne
         else:
-            text = dire("restreint.aide_courte")
+            text = "Tab change d’antenne. " + dire("restreint.aide_courte")
         out(f"[{text}]\n")
         say(text)
     return dire("restreint.rien_change")

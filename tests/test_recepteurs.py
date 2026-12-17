@@ -327,6 +327,98 @@ class Attribution(Base):
         self.assertEqual((env["LD_PRELOAD"], env["NF_RTL_INDEX"]), ("/x/nf_rtl_index.so", "1"))
 
 
+class Restrictions(Base):
+    def setUp(self):
+        super().setUp()
+        import restreint
+        self.r = restreint
+        for nom in ("REGLAGES", "CIBLES_PATH"):
+            p = mock.patch.object(restreint, nom, os.path.join(self.dir, nom))
+            self.patches.append(p)
+            p.start()
+        self.mesurer_deux({"aviation": 20, "pmr446": 4}, {"aviation": 8, "pmr446": 12})
+        self.r.publish([("aviation", "Aviation", "bande"), ("pmr446", "446", "fenetre")])
+        self.r.save(False, [])
+
+    def dialogue(self, touches, ligne="restreint"):
+        import restreint_cmd
+        dit = []
+        with mock.patch.dict(sys.modules, {"voix": mock.Mock()}), mock.patch.object(
+                restreint_cmd.conseils, "intro", return_value="Mode restreint"):
+            fin = restreint_cmd.run(ligne, iter(touches), dit.append, lambda t: None)
+        return dit, fin
+
+    def test_tab_et_annulation(self):
+        dit, fin = self.dialogue([" ", "\t", "\x1b[B", " ", "\x1b[Z", "\r"])
+        self.assertIn("Antenne 2", dit[2])
+        self.assertIn("Antenne 1", dit[-1])
+        avant = self.r.load(True)
+        self.assertEqual(avant["antennes"], {NOOELEC: ["aviation"], REALTEK: ["pmr446"]})
+        self.dialogue(["t", "\x1b"])
+        self.assertEqual(self.r.load(True), avant)
+        self.dialogue(["t", "\r"])
+        self.assertEqual(self.r.load(True)["antennes"], {NOOELEC: [], REALTEK: ["pmr446"]})
+        self.dialogue([], "restreint arret")
+        self.assertFalse(self.r.actif())
+        self.assertEqual(self.r.load()["antennes"][REALTEK], ["pmr446"])
+
+    def test_inverse_et_cible_partagee(self):
+        self.r.save(True, [], {NOOELEC: ["pmr446"], REALTEK: ["aviation"]})
+        etat = recepteurs.courant(force=True)
+        self.assertEqual(etat["veille"]["pmr446"], NOOELEC)
+        self.assertEqual(etat["veille"]["aviation"], REALTEK)
+        self.assertEqual(etat["att"]["aviation"], NOOELEC)
+        self.r.save(True, [], {NOOELEC: [], REALTEK: ["aviation"]})
+        self.assertEqual(recepteurs.courant(force=True)["veille"]["aviation"], REALTEK)
+        self.r.save(True, [], {NOOELEC: ["aviation"], REALTEK: ["aviation"]})
+        recepteurs.courant(force=True)
+        visites = []
+        for i in [NOOELEC, REALTEK]:
+            with mock.patch.dict(os.environ, {"NF_CLE": i}):
+                visites.append(recepteurs.en_veille("aviation"))
+                self.assertTrue(self.r.exclu("pmr446"))
+        self.assertEqual(sum(visites), 1)
+
+    def test_ancien_format_et_alerte(self):
+        import alerte_avion
+        self.r.save(True, ["stations"])
+        self.assertFalse(self.r.exclu("stations_nfm", REALTEK))
+        self.assertTrue(self.r.exclu("actives_nfm", REALTEK))
+        self.r.save(True, [], {REALTEK: ["relais"], NOOELEC: ["actives"]})
+        avant = self.r.load(True)
+        with mock.patch.object(alerte_avion, "_etat", {"avant": {"restreint": avant}}), mock.patch.object(
+                alerte_avion, "_sauver"):
+            self.r.save(True, ["aviation"])
+            alerte_avion._relacher()
+        self.assertEqual(self.r.load(True), avant)
+
+    def test_revisites_par_cle(self):
+        self.r.save(True, [], {NOOELEC: ["actives"], REALTEK: ["stations"]})
+        recepteurs.courant(force=True)
+        for i in [NOOELEC, REALTEK]:
+            with mock.patch.dict(os.environ, {"NF_CLE": i}):
+                self.assertEqual(recepteurs.revisite(446100000, "stations_nfm"), i == REALTEK)
+                self.assertEqual(recepteurs.revisite(446100000, "actives_nfm"), i == NOOELEC)
+                self.assertFalse(recepteurs.revisite(446100000, "relais_2m"))
+
+    def test_tempo_commun_et_donnees_filtrees(self):
+        import attention, tempo
+        for vitesse in tempo.ORDRE:
+            valeurs = []
+            for i in (NOOELEC, REALTEK):
+                with mock.patch.dict(os.environ, {"NF_CLE": i}), mock.patch(
+                        "reglages.get", return_value={"mode": vitesse}), mock.patch.object(
+                        attention, "_disabled", return_value=False), mock.patch.object(
+                        attention, "_load", return_value={}), mock.patch.object(
+                        attention, "air_context", return_value={}), mock.patch.object(
+                        attention, "pressure", return_value=(0, 0, 0)):
+                    self.assertEqual(tempo.courant(fresh=True), vitesse)
+                    plan = attention.plan_cycle([], [], autorise=lambda n: n == "aprs")
+                    self.assertEqual([x[2] for x in plan], ["aprs"])
+                    valeurs.append((tempo.sonde(10), plan[0][3]))
+            self.assertEqual(valeurs[0], valeurs[1])
+
+
 class Console(Base):
     def run_console(self, touches):
         import antennes_cmd

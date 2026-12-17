@@ -34,9 +34,11 @@ def load(fresh=False):
     return _cache["data"]
 
 
-def save(actif, cibles):
+def save(actif, cibles, antennes=None):
     data = {"actif": bool(actif), "cibles": sorted(set(cibles))}
-    tmp = REGLAGES + ".tmp"
+    if antennes is not None:
+        data["antennes"] = {k: sorted(set(v)) for k, v in antennes.items()}
+    tmp = REGLAGES + f".{os.getpid()}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
     os.replace(tmp, REGLAGES)
@@ -46,28 +48,39 @@ def save(actif, cibles):
 def canonical(target):
     """Nom de cible tel que coche : "stations_nfm" -> "stations", "relais_2m" -> "relais"."""
     target = target or ""
-    for prefix in ("stations", "relais"):
+    for prefix in ("stations", "relais", "actives"):
         if target.startswith(prefix + "_"):
             return prefix
     return target
 
 
+def selection(data, ident):
+    """Liste vide = parcours normal pour cette cle. Ancien format commun conserve."""
+    return data.get("antennes", {}).get(ident, data.get("cibles", []))
+
+
 def actif():
     data = load()
-    return bool(data.get("actif") and data.get("cibles"))
+    return bool(data.get("actif") and (data.get("cibles") or any(data.get("antennes", {}).values())))
 
 
-def exclu(target):
-    """Vrai si le mode restreint est allume et que cette cible n'est pas cochee."""
-    data = load()
-    if not (data.get("actif") and data.get("cibles")):
-        return False
-    return canonical(target) not in data["cibles"]
+def exclu(target, ident=None, data=None):
+    data = load() if data is None else data
+    choix = selection(data, ident or os.environ.get("NF_CLE"))
+    return bool(data.get("actif") and choix and canonical(target) not in choix)
+
+
+def eligibles(data, nom, possibles):
+    if not data.get("actif"):
+        return possibles
+    permis = [i for i in possibles if not exclu(nom, i, data)]
+    # Une selection explicite passe avant une antenne en mode normal.
+    return [i for i in permis if selection(data, i)] or permis
 
 
 def publish(cibles):
     """[(nom, libelle, genre)] : ecrit par le scanner, lu par le dialogue."""
-    tmp = CIBLES_PATH + ".tmp"
+    tmp = CIBLES_PATH + f".{os.getpid()}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump([{"nom": n, "libelle": l, "genre": g} for n, l, g in cibles], f, ensure_ascii=False)
     os.replace(tmp, CIBLES_PATH)

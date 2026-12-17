@@ -2668,7 +2668,10 @@ def _superviser_une_fois(liste):
             break
     # Un cycle par cle utile qui tient au moins une cible
     etat = recepteurs.courant(force=True)
-    voulues = [i for i in recepteurs.utilisables(cles, etat["registre"]) if i in etat["att"].values()]
+    voulues = [i for i in recepteurs.utilisables(cles, etat["registre"])
+               if i in etat["att"].values() or i in etat["veille"].values()
+               or (etat["restrictions"].get("actif") and
+                   set(restreint.selection(etat["restrictions"], i)) & {"stations", "relais", "actives"})]
     for ident in list(_cycles):
         if ident not in voulues:
             _arreter_cycle(ident)
@@ -2733,7 +2736,7 @@ def _a_moi_bande(band):
     qui tient sa cible au catalogue, sinon a celui qui tient sa frequence."""
     import cibles
     if any(c["nom"] == band.get("name") for c in recepteurs.courant()["cibles"]):
-        return recepteurs.a_moi(band["name"])
+        return recepteurs.en_veille(band["name"])
     freqs = band.get("channels") or band.get("freqs_hz") or band.get("freqs") or []
     f0 = freqs[0][0] if freqs and isinstance(freqs[0], (list, tuple)) else (freqs[0] if freqs else band.get("freq_hz"))
     return recepteurs.pour_frequence(f0) if f0 else recepteurs.suis_principale()
@@ -3152,7 +3155,7 @@ def _satellite_pass_if_due():
     cle pour sa duree (satellites_watch). Saute si l'interet "satellites" est
     "désactivé" (commande intérêts) -- ex. pas d'antenne pour les capter
     (2026-10-09)."""
-    if not recepteurs.a_moi("satellites"):
+    if not recepteurs.en_veille("satellites"):
         return   # une autre cle tient les passages (lib/recepteurs.py)
     try:
         import interets
@@ -3320,7 +3323,7 @@ def _thermal_pause_wait(duration):
                 for name, dwell in METEO_PAUSE_WATCH:
                     if _too_hot(limit):
                         break
-                    if not recepteurs.a_moi(name):
+                    if not recepteurs.en_veille(name):
                         continue  # une autre cle tient cette cible
                     DATA_SCANNERS[name](dwell_sec=dwell)
         time.sleep(METEO_PAUSE_TICK_SEC)
@@ -4804,6 +4807,8 @@ def scan_fm_band(band):
     if band["name"].startswith("relais_"):
         relais.note_ecoutes(band["channels"])  # audibilite des relais appris (commande "relais")
     for freq, db in candidates:
+        if restreint.exclu(band["name"]):
+            break
         print(f"[radio_watch] candidat sur {band['name']} a {freq/1e6:.5f} MHz (niveau brut {db:.1f} dB, depasse le plancher local de {margin_db} dB min.)")
         if band["name"].startswith("stations_") and not band.get("actives_mesurees"):
             freq = _recaler(freq, band["mode"])
@@ -4829,6 +4834,8 @@ def scan_sweep_band(band):
             return None
         peaks = sweep_band_peaks_relative(band["low_hz"], band["high_hz"], band["step_hz"], margin_db=margin_db)
     for freq, db in peaks:
+        if restreint.exclu(band["name"]) or not recepteurs.en_veille(band["name"]):
+            break
         if _lock_pending():   # la console demande la main : on ne finit pas la liste
             break
         print(f"[radio_watch] candidat sur {band['name']} a {freq/1e6:.4f} MHz (niveau brut {db:.1f} dB, depasse le plancher local de {margin_db} dB min.)")
@@ -4918,6 +4925,7 @@ def _publish_plages():
     # Cibles du mode restreint (lib/restreint.py) : tout ce que le cycle visite.
     try:
         cibles = [("stations", dire("restreint.stations"), "stations"), ("relais", dire("restreint.relais"), "relais")]
+        cibles += [("actives", "Fréquences actives", "stations"), ("satellites", "Passages de satellites", "donnees")]
         cibles += [(b["name"], ceremonie.bande_dite(b["name_spoken"], "bande" if b["type"] == "sweep" else "canal"), "bande")
                    for b in BANDS]
         cibles += [(w["name"], w["name_spoken"], "fenetre") for w in airband_bridge.AIRBAND_WINDOWS]
@@ -5334,24 +5342,31 @@ def main():
 
         activity = False
 
+        # Les cibles dynamiques ne font pas partie du catalogue RF.
+        # Eviter les lectures de registres pour une cle sans revisite autorisee.
         # Relais appris par l'APRS (lib/relais.py) ; stations probables a
         # revisiter selon leur interet et leurs habitudes (lib/stations.py).
         try:
-            probable = stations.bands()
+            probable = [] if restreint.exclu("stations") else stations.bands()
         except Exception as exc:
             print(f"[radio_watch] stations probables : {exc!r}")
             probable = []
         import interets
-        actives = frequences_actives.bands(proprietaire=recepteurs.pour_frequence)
-        sources = [b for b in actives + relais.bands() + probable
+        actives = [] if restreint.exclu("actives") else frequences_actives.bands(
+            proprietaire=lambda f: recepteurs.revisite(f, "actives"))
+        repetiteurs = [] if restreint.exclu("relais") else relais.bands()
+        sources = [b for b in actives + repetiteurs + probable
                    if not interets.disabled(b["name"]) and not restreint.exclu(b["name"])]
-        revisites = frequences_actives.regrouper(sources, recepteurs.pour_frequence)
+        revisites = frequences_actives.regrouper(sources, lambda f: True) if sources else []
+        revisites = [b for b in revisites if recepteurs.revisite(b["channels"][0], b["name"])]
         # Tourniquet entre cycles. Aucun nouveau candidat apres le budget,
         # une emission en cours va a son terme. Les non-mesures restent dus.
-        revisites = list(revisites)
         revisites.sort(key=lambda b: dernier_passage.get(b["channels"][0], 0))
         debut_revisites = time.monotonic()
+        profil_revisites = recepteurs.courant()["restrictions"]
         for band in revisites + fm_bands:
+            if recepteurs.courant()["restrictions"] != profil_revisites:
+                break
             if "stations_mesurees" in band and time.monotonic() - debut_revisites >= 120:
                 continue
             if _lock_pending():
@@ -5376,10 +5391,12 @@ def main():
         _meteo_scan_if_requested()
         _satellite_pass_if_due()
         # Un cycle par cle (2026-12-12) : seulement les cibles que les niveaux donnent a cette cle.
-        mes_fenetres = [w for w in airband_bridge.AIRBAND_WINDOWS if recepteurs.a_moi(w["name"])]
-        mes_bandes = [b for b in sweep_bands if recepteurs.a_moi(b["name"])]
+        vitesse_plan = tempo.courant()
+        profil_plan = recepteurs.courant()["restrictions"]
+        mes_fenetres = [w for w in airband_bridge.AIRBAND_WINDOWS if recepteurs.en_veille(w["name"])]
+        mes_bandes = [b for b in sweep_bands if recepteurs.en_veille(b["name"])]
         try:
-            plan = attention.plan_cycle(mes_fenetres, mes_bandes)
+            plan = attention.plan_cycle(mes_fenetres, mes_bandes, autorise=recepteurs.en_veille)
         except Exception as exc:  # l'attention ne doit jamais arreter la veille
             print(f"[radio_watch] attention indisponible ({exc!r}), tourniquet simple")
             plan = ([("airband", w, w["name"], w.get("dwell_sec", 15), 0) for w in mes_fenetres]
@@ -5391,12 +5408,15 @@ def main():
         for etape, (kind, obj, target, dwell, air_boost) in enumerate(plan):
             if _lock_pending():
                 break
+            if tempo.courant() != vitesse_plan or recepteurs.courant()["restrictions"] != profil_plan:
+                print("[radio_watch] vitesse ou restriction modifiee, nouveau programme")
+                break
             # Programme fait en debut de cycle : un mode restreint ou un interet
             # "désactivé" choisi entre-temps vaut tout de suite (2026-10-17).
             if attention._disabled(target):
                 print(f"[radio_watch] {target} saute (mode restreint ou interet désactivé)")
                 continue
-            if not recepteurs.a_moi(target or obj["name"]):
+            if not recepteurs.en_veille(target or obj["name"]):
                 continue  # une autre cle tient cette fenetre
             dwell = recepteurs.duree(target or obj, dwell)   # niveau de 1 a 5 : temps d'ecoute
             _meteo_scan_if_requested()  # la console attend son bulletin : on n'attend pas la fin du cycle

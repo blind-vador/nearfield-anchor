@@ -625,18 +625,25 @@ def utilisables(cles, registre):
             and fiches.get(c["ident"], {}).get("etat") not in ("mesure_en_cours", "non_pris_en_charge")]
 
 
-def attribution(cles, registre, cibles):
+def attribution(cles, registre, cibles, restrictions=None):
     """Affecter les cibles exclusives avant de repartir les cibles partagees."""
     fiches = registre.get("cles", {})
     utiles = utilisables(cles, registre)
     if not utiles:
         return {c["nom"]: None for c in cibles}
     if not any(fiches.get(i, {}).get("niveaux") for i in utiles):
-        return {c["nom"]: utiles[0] for c in cibles}
+        if not restrictions or not restrictions.get("actif"):
+            return {c["nom"]: utiles[0] for c in cibles}
+        import restreint
+        return {c["nom"]: next(iter(restreint.eligibles(restrictions, c["nom"], utiles)), None)
+                for c in cibles}
     charge = dict.fromkeys(utiles, 0)
     att = dict.fromkeys(c["nom"] for c in cibles)
     options = {n: [i for i in utiles if (fiches.get(i, {}).get("niveaux") or {}).get(n, 0) > 0]
                for n in att}
+    if restrictions and restrictions.get("actif"):
+        import restreint
+        options = {n: restreint.eligibles(restrictions, n, ids) for n, ids in options.items()}
     # Une preference d'un niveau vaut deux cibles de charge. Le niveau zero
     # reste une exclusion absolue. Un calcul deterministe dans chaque cycle.
     for nom in sorted(att, key=lambda n: len(options[n])):
@@ -714,10 +721,13 @@ def courant(force=False):
             cles = detecter()
             registre = _lire()
             liste = catalogue.lire()
+            import restreint
+            conf = restreint.load(fresh=True)
             att = attribution(cles, registre, liste)
+            veille = attribution(cles, registre, liste, conf) if conf.get("actif") else att
             idents = {c["ident"] for c in cles if c["prise_en_charge"]}
             premiere = next((c["ident"] for c in cles if c["prise_en_charge"]), None)
-            _courant.update(t=time.time(), cles=cles, registre=registre, cibles=liste, att=att,
+            _courant.update(t=time.time(), cles=cles, registre=registre, cibles=liste, att=att, veille=veille, restrictions=conf,
                             principale=principale(att, cles) or premiere,
                             index={i: index_de(i, cles) for i in idents})
         return dict(_courant)
@@ -762,6 +772,35 @@ def a_moi(cible):
     if moi() is None:
         return True
     return courant()["att"].get(cible) == moi()
+
+
+def en_veille(cible):
+    """Attribution automatique, distincte des commandes manuelles."""
+    if moi() is None:
+        return True
+    etat = courant()
+    return etat["veille"].get(cible) == moi()
+
+
+def revisite(freq_hz, categorie):
+    import cibles
+    import restreint
+    if moi() is None:
+        return True
+    etat = courant()
+    conf = etat["restrictions"]
+    if not conf.get("actif"):
+        return pour_frequence(freq_hz)
+    # La plage DMR sert a la recherche manuelle. Elle recouvre notamment
+    # PMR446 et ne doit pas neutraliser une cible de veille autorisee.
+    plages = [c for c in etat["cibles"] if c["nom"] != "dmr"]
+    nom = cibles.de_frequence(freq_hz, plages) or cibles.de_frequence(freq_hz, etat["cibles"])
+    ids = utilisables(etat["cles"], etat["registre"])
+    if nom:
+        ids = [i for i in ids if niveau(i, nom, etat["registre"]) > 0]
+    ids = restreint.eligibles(conf, categorie, ids)
+    prefere = etat["att"].get(nom) or etat["principale"]
+    return bool(ids and moi() == (prefere if prefere in ids else ids[0]))
 
 
 def suis_principale():
