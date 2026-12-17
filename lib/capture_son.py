@@ -36,7 +36,7 @@ SOURCE = "boucle_ecoute"          # asound.conf : la boucle, lisible a plusieurs
 REDIRECTION = "/run/user/1000/capture_alsa.conf"
 RELAIS_PID = "/run/user/1000/capture_relais.pid"
 LOOP_STATUS = "/proc/asound/Loopback/pcm0p/sub0/status"
-RELAIS = ("alsaloop -C boucle_ecoute -P dmix:CARD=Device,DEV=0 -c 2 -f S16_LE -r 48000 -t 100000")
+RELAIS = ("alsaloop -C boucle_ecoute -P nearfield_sortie -c 2 -f S16_LE -r 48000 -t 100000")
 RATE, CANAUX = 48000, 2   # ceux de la boucle (asound.conf, boucle_mix)
 MAX_SEC = 2 * 3600
 MP3_DEBIT = "320k"

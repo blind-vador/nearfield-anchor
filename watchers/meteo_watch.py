@@ -1,5 +1,6 @@
 import datetime
 import json
+import math
 import os
 import threading
 import time
@@ -10,6 +11,7 @@ from speak import speak, speak_with_lead_sound
 import audio_lock
 from sound_paths import METEO_SCANER_DIR
 import reglages
+import sante_sources
 import sons
 from phrases import Etiquettes, dire
 
@@ -280,7 +282,7 @@ def fetch_nowcast():
 
 
 def _severity_for_value(metric, value):
-    if value is None:
+    if not _mesure(value):
         return 0
     jaune, orange, rouge = NOWCAST_THRESHOLDS[metric]
     if value >= rouge:
@@ -292,6 +294,22 @@ def _severity_for_value(metric, value):
     return 0
 
 
+def _mesure(v):
+    return type(v) in (float, int) and math.isfinite(v)
+
+
+def _serie(data, metric):
+    valeurs = data.get(metric)
+    return valeurs if isinstance(valeurs, list) else []
+
+
+def _complet(data):
+    if not isinstance(data, dict) or not isinstance(data.get("time"), list) or not data["time"]:
+        return False
+    return all(len(_serie(data, m)) == len(data["time"]) and all(map(_mesure, _serie(data, m)))
+               for m in NOWCAST_THRESHOLDS)
+
+
 def _analyze_nowcast(data):
     """Cherche, sur toute la fenetre d'anticipation, le niveau de severite
     le plus eleve toutes metriques confondues -- le type de perturbation ET
@@ -299,13 +317,13 @@ def _analyze_nowcast(data):
     loin dans l'espace pour un systeme qui approche) determinent ensemble
     si/comment on alerte. Retourne (niveau, metrique, minutes_avant) ou
     (0, None, None) si rien de notable."""
-    if not data or "time" not in data:
+    if not isinstance(data, dict) or not isinstance(data.get("time"), list) or not data["time"]:
         return 0, None, None
     best_level, best_metric, best_index = 0, None, None
     for metric in NOWCAST_THRESHOLDS:
-        for i, value in enumerate(data.get(metric) or []):
+        for i, value in enumerate(_serie(data, metric)[:len(data["time"])]):
             level = _severity_for_value(metric, value)
-            if level > best_level:
+            if level > best_level or (level == best_level and best_index is not None and i < best_index):
                 best_level, best_metric, best_index = level, metric, i
     if best_level == 0:
         return 0, None, None
@@ -340,7 +358,7 @@ def _onset_minutes(series, threshold):
     dans la fenetre -> delai (minutes, multiple de 15) du premier pas
     au-dessus ; sinon None. On ne previent que si ca COMMENCE, pas si
     c'est deja en cours."""
-    if not series or (series[0] or 0) >= threshold:
+    if not isinstance(series, list) or not series or not all(map(_mesure, series)) or series[0] >= threshold:
         return None
     for i, value in enumerate(series):
         if (value or 0) >= threshold:
@@ -445,6 +463,7 @@ def _nowcast_watcher():
     print(f"[meteo_watch] démarrage de la veille locale ({REF_LAT}, {REF_LON})")
     last_level = 0
     episode_active = False
+    dernier_phenomene = None
     stage_15_done = False
     stage_10_done = False
     rain_pending = False   # heads-up averse deja dit pour cet episode
@@ -454,12 +473,20 @@ def _nowcast_watcher():
         data = fetch_nowcast()
         level, metric, minutes_ahead = _analyze_nowcast(data)
         phenomenon = NOWCAST_METRIC_PHENOMENON.get(metric, "orages")
+        # Une alerte observée reste valable même sur un relevé incomplet.
+        # Une lacune ne suffit jamais à annoncer la levée de l'alerte.
+        complet = _complet(data)
+        sante_sources.noter("meteo", complet)
+        if not complet and (not level or level < last_level):
+            time.sleep(NOWCAST_POLL_INTERVAL_SEC)
+            continue
 
         if level >= 3:
-            if not episode_active:
+            if not episode_active or level > last_level or phenomenon != dernier_phenomene:
                 advice = SAFETY_ADVICE.get(phenomenon)
                 _speak_initial_alert(level, phenomenon, advice)
                 episode_active = True
+                dernier_phenomene = phenomenon
                 stage_15_done = False
                 stage_10_done = False
             elif minutes_ahead is not None and minutes_ahead <= 10 and not stage_10_done:
@@ -574,9 +601,19 @@ def _open_data_watcher():
         time.sleep(OPEN_DATA_POLL_SEC)
 
 
+def _surveiller(fonction):
+    while True:
+        try:
+            fonction()
+            return
+        except Exception as exc:
+            print(f"[meteo_watch] {fonction.__name__} interrompue, reprise dans 60 s : {exc!r}", flush=True)
+            time.sleep(60)
+
+
 def main():
     threading.Thread(target=_open_data_watcher, daemon=True).start()
-    nowcast_thread = threading.Thread(target=_nowcast_watcher, daemon=True)
+    nowcast_thread = threading.Thread(target=_surveiller, args=(_nowcast_watcher,), daemon=True)
     nowcast_thread.start()
     threading.Thread(target=_precursor_watcher, daemon=True).start()
     import personnalite  # chaque nuit a minuit, le Pi reecrit ses phrases (personnalite choisie)

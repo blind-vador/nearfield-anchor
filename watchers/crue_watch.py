@@ -2,6 +2,7 @@ import json
 import time
 
 import requests
+import sante_sources
 
 from speak import speak, speak_with_lead_sound
 import audio_lock
@@ -80,9 +81,9 @@ def _speak_initial_alert(level, advice_text=None):
     try:
         deadline = time.time() + ALARM_LOOP_DURATION_SEC
         while time.time() < deadline:
-            speak_with_lead_sound(sound_path, short_text, sound_timeout_sec=90, label="crue_watch")
+            speak_with_lead_sound(sound_path, short_text, sound_timeout_sec=90, label="crue_watch", repetitive=True)
         if advice_text:
-            speak(advice_text)
+            speak(advice_text, repetitive=True)
     finally:
         audio_lock.release(lock)
 
@@ -94,10 +95,17 @@ def fetch_vigilance_level():
     try:
         resp = requests.get(VIGICRUE_URL, timeout=20)
         resp.raise_for_status()
+        if "text/html" in resp.headers.get("Content-Type", "").lower():
+            print("[crue_watch] Vigicrues renvoie une page web, vigilance inconnue", flush=True)
+            return None
         for feature in resp.json().get("features", []):
             props = feature.get("properties", {})
-            if props.get("CdEntCru") == TRONCON_CODE:
-                return props.get("NivInfViCr")
+            if props.get("CdEntCru", props.get("CdEntVigiCru")) == TRONCON_CODE:
+                niveau = str(props.get("NivInfViCr", props.get("NivSituVigiCruEnt"))).strip()
+                if niveau in ("1", "2", "3", "4"):
+                    return int(niveau)
+                print("[crue_watch] niveau de vigilance inconnu", flush=True)
+                return None
         print(f"[crue_watch] tronçon {TRONCON_CODE} introuvable dans la réponse")
         return None
     except Exception as exc:
@@ -108,7 +116,8 @@ def fetch_vigilance_level():
 def _load_state():
     try:
         with open(STATE_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
     except Exception:
         return {}
 
@@ -125,21 +134,33 @@ def main():
     print(f"[crue_watch] démarrage de la veille crue ({TRONCON_NAME}, code {TRONCON_CODE})")
     state = _load_state()
     previous = state.get(TRONCON_CODE)
+    if type(previous) is not int or previous not in COLOR_NAMES:
+        previous = None
+    echecs = 0
 
     while True:
         level = fetch_vigilance_level()
-        if level is not None and level != previous:
-            if previous is not None:
-                if level >= 3:
-                    _speak_initial_alert(level, dire("crue.safety_advice"))
-                else:
-                    message = dire("crue.niveau_monte" if level > previous else "crue.niveau_baisse",
-                                   troncon=TRONCON_NAME, avant=COLOR_NAMES[previous], apres=COLOR_NAMES[level])
-                    _speak_lightly(message)
+        sante_sources.noter("crues", level is not None)
+        if level is None:
+            echecs += 1
+            if echecs == 3:
+                _speak_lightly("Vigicrues indisponible. Consulte le bulletin officiel local.")
+            time.sleep(min(POLL_INTERVAL_SEC, 300 * min(echecs, 3)))
+            continue
+        if level != previous:
+            if level >= 3:
+                _speak_initial_alert(level, dire("crue.safety_advice"))
+            elif previous is not None:
+                message = dire("crue.niveau_monte" if level > previous else "crue.niveau_baisse",
+                               troncon=TRONCON_NAME, avant=COLOR_NAMES[previous], apres=COLOR_NAMES[level])
+                _speak_lightly(message)
             previous = level
             state[TRONCON_CODE] = level
             _save_state(state)
 
+        if echecs >= 3 and level < 3:
+            _speak_lightly("La veille Vigicrues reçoit de nouveau les relevés.")
+        echecs = 0
         time.sleep(POLL_INTERVAL_SEC)
 
 
