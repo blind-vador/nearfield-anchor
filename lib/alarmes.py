@@ -4,7 +4,7 @@ pas une fois : sa sonnerie tourne en boucle, et le message vocal est dit
 par-dessus, a chaque moitie de la longueur de la sonnerie, jusqu'a ce que
 l'utilisateur tape "compris" a la console (acquitter()).
 
-  - le message est synthetise UNE fois (voix de la source : Microsoft, Piper,
+  - le message est synthetise a chaque changement (voix de la source : Microsoft, Piper,
     Mac, Google...), garde dans CACHE_DIR le temps de l'alarme, puis rejoue
     tel quel : aucun nouveau calcul tant qu'elle dure ;
   - la voix part sur un temps de la sonnerie (multiples d'une demi-sonnerie),
@@ -60,6 +60,29 @@ def _log(texte):
 
 # --- acquittement (commande "compris") -------------------------------------------
 
+ABSENCE = chemins.base("alarmes_absence.json")
+CONTROLE_SEC = 10
+_garde = threading.Lock()
+
+
+def absence():
+    """Etat partage, persistant. Une echeance depassee retablit le son."""
+    try:
+        with open(ABSENCE, encoding="utf-8") as f:
+            d = json.load(f)
+        fin = float(d.get("fin") or 0)
+        return bool(d["actif"] and (not fin or time.time() < fin)), fin
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False, 0
+
+
+def regler_absence(actif, duree=0):
+    tmp = f"{ABSENCE}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"actif": actif, "fin": time.time() + duree if actif and duree else 0}, f)
+    os.replace(tmp, ABSENCE)
+
+
 def _vivant(pid):
     try:
         os.kill(pid, 0)
@@ -76,6 +99,8 @@ def actives():
     except OSError:
         return out
     for nom in noms:
+        if not nom.endswith(".json"):
+            continue
         chemin = os.path.join(ACTIVES_DIR, nom)
         try:
             with open(chemin, encoding="utf-8") as f:
@@ -130,7 +155,7 @@ def _voix(texte, source):
     import prise_vocale
     os.makedirs(CACHE_DIR, exist_ok=True)
     cle = hashlib.sha1(f"{source}|{texte}".encode()).hexdigest()[:16]
-    chemin = os.path.join(CACHE_DIR, f"{cle}_{os.getpid()}.mp3")
+    chemin = os.path.join(CACHE_DIR, f"{cle}_{os.getpid()}_{threading.get_ident()}.mp3")
     if os.path.exists(chemin) and os.path.getsize(chemin) > 0:
         return chemin
     try:
@@ -141,7 +166,7 @@ def _voix(texte, source):
     return None
 
 
-def _sonner(sonnerie, voix, debut, une_fois=False):
+def _sonner(sonnerie, voix, debut, une_fois=False, controle=None):
     """Sonnerie en boucle, voix par-dessus a chaque demi-sonnerie, jusqu'au
     "compris" ; rend "compris". une_fois : un seul tour (la sonnerie, et le
     message une fois), rend "fini"."""
@@ -166,6 +191,11 @@ def _sonner(sonnerie, voix, debut, une_fois=False):
             if _acquittee(debut):
                 resultat = "compris"
                 break
+            if controle:
+                raison = controle()
+                if raison and (raison != "actualiser" or voix_debut is None):
+                    resultat = raison
+                    break
             if une_fois and pos >= n and (parole is None or voix_dite):
                 resultat = "fini"
                 break
@@ -251,6 +281,8 @@ def _attendre(debut, rappel_sec, encore):
     fin = time.time() + rappel_sec
     vu = time.time()
     while time.time() < fin:
+        if absence()[0]:
+            return "absence"
         if _acquittee(debut):
             return "compris"
         if encore and time.time() - vu >= ENCORE_SEC:
@@ -264,42 +296,93 @@ def _attendre(debut, rappel_sec, encore):
     return "rappel"
 
 
-def _alarme(evenement, texte, source, quand_fini, une_fois=False, rappel_sec=None, encore=None):
+def _alarme(evenement, texte, source, quand_fini, une_fois=False, rappel_sec=None, encore=None,
+            actualiser=None):
+    debut = time.time()
     sonnerie = sons.chemin(evenement)
     mode = sons.mode(evenement)
-    fin_message = "" if une_fois else dire("alarmes.dis_compris_rappel" if rappel_sec else "alarmes.dis_compris")
+    absent = absence()[0]
+    fin_message = "" if une_fois or absent else dire("alarmes.dis_compris_rappel" if rappel_sec else "alarmes.dis_compris")
     message = f"{texte} {fin_message}".strip() if texte else None
     voix = _voix(message, source) if message and mode == "son_phrase" else None
     prise = [None]
-    rangement = threading.Thread(target=lambda: prise.__setitem__(
+    initiale = voix
+    rangement = threading.Thread(target=lambda texte=texte, voix=voix: prise.__setitem__(
         0, _au_journal(evenement, texte or dire(f"sons.evenement_{evenement}"), sonnerie,
                        voix if mode == "son_phrase" else None, source)), daemon=True)
     rangement.start()
     forme = "une fois" if une_fois else (f"rappel toutes les {rappel_sec // 60} min" if rappel_sec else "en boucle")
     _log(f"{evenement} ({mode}, {forme}) : {texte}")
-    resultat = "muette"
-    debut = time.time()
+    resultat = "absence" if absent else "muette"
     fiche_active = None
-    if mode != "rien":
+    if mode != "rien" and not absent:
+        # Les sondes (disque, systemctl...) ne doivent jamais bloquer aplay.
+        fin = threading.Event()
+        demande = {"fin": None, "texte": texte}
+
+        def surveiller():
+            prochain = 0
+            while not fin.is_set():
+                if absence()[0]:
+                    demande["fin"] = "absence"
+                    return
+                if time.monotonic() >= prochain:
+                    prochain = time.monotonic() + CONTROLE_SEC
+                    try:
+                        if encore and not rappel_sec:
+                            etat = encore()
+                            if not etat or isinstance(etat, str):
+                                demande["fin"] = etat or "resolue"
+                                return
+                        if actualiser:
+                            demande["texte"] = actualiser()
+                    except Exception as exc:
+                        _log(f"controle {evenement} : {exc!r}")
+                fin.wait(1)
+
+        def controle():
+            return demande["fin"] or ("actualiser" if demande["texte"] != texte else None)
+
+        threading.Thread(target=surveiller, daemon=True).start()
         try:
             os.makedirs(ACTIVES_DIR, exist_ok=True)
-            fiche_active = os.path.join(ACTIVES_DIR, f"{debut:.3f}_{os.getpid()}.json")
-            with open(fiche_active, "w", encoding="utf-8") as f:
-                json.dump({"evenement": evenement, "texte": texte or "", "pid": os.getpid(), "debut": debut},
-                          f, ensure_ascii=False)
+            fiche_active = os.path.join(ACTIVES_DIR, f"{debut:.3f}_{os.getpid()}_{threading.get_ident()}.json")
             while True:
+                tmp = fiche_active + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump({"evenement": evenement, "texte": texte or "", "pid": os.getpid(),
+                               "debut": debut}, f, ensure_ascii=False)
+                os.replace(tmp, fiche_active)
                 with _une_a_la_fois:
+                    if demande["fin"] or absence()[0]:
+                        resultat = demande["fin"] or "absence"
+                        break
                     lock = audio_lock.acquire(SOURCE_AUDIO)
                     try:
-                        resultat = _sonner(sonnerie, voix, debut, une_fois=une_fois or bool(rappel_sec))
+                        resultat = controle() or _sonner(sonnerie, voix, debut,
+                            une_fois=une_fois or bool(rappel_sec), controle=controle)
                     finally:
                         audio_lock.release(lock)
+                if resultat == "actualiser":
+                    nouveau = demande["texte"]
+                    if mode == "son_phrase":
+                        fichier = _voix(f"{nouveau} {fin_message}".strip(), source)
+                        if voix and voix != fichier and voix != initiale:
+                            try:
+                                os.remove(voix)
+                            except OSError:
+                                pass
+                        voix = fichier
+                    texte = nouveau
+                    _log(f"{evenement} actualise : {texte}")
+                    continue
                 if resultat != "fini" or not rappel_sec:
                     break
                 resultat = _attendre(debut, rappel_sec, encore)  # le verrou n'est pas garde entre deux rappels
                 if resultat != "rappel":
                     break
         finally:
+            fin.set()
             if fiche_active:
                 try:
                     os.remove(fiche_active)
@@ -307,9 +390,9 @@ def _alarme(evenement, texte, source, quand_fini, une_fois=False, rappel_sec=Non
                     pass
     rangement.join(timeout=120)
     _noter_fin(prise[0], resultat, debut)
-    if voix:
+    for chemin in {initiale, voix} - {None}:
         try:
-            os.remove(voix)
+            os.remove(chemin)
         except OSError:
             pass
     _log(f"{evenement} : fin ({resultat})")
@@ -321,29 +404,32 @@ def _alarme(evenement, texte, source, quand_fini, une_fois=False, rappel_sec=Non
     return resultat
 
 
-def _alarme_sure(evenement, *args, **reglages):
+def _alarme_sure(cle, evenement, *args, **reglages):
     try:
         _alarme(evenement, *args, **reglages)
     except Exception as exc:  # une alarme ratee n'arrete pas la veille
         _log(f"{evenement} : echec {exc!r}")
     finally:
-        _en_cours.discard(evenement)
+        with _garde:
+            _en_cours.discard(cle)
 
 
 def declencher(evenement, texte, source=None, quand_fini=None, attendre=False, une_fois=False, rappel_sec=None,
-               encore=None):
+               encore=None, actualiser=None, ident=None):
     """Lance l'alarme (fil a part : la veille continue). quand_fini(resultat) :
     "compris", "fini" (une_fois), "resolue" (rappel : encore() a dit non),
-    "muette" (reglee sur rien), "sans_son" ou "interrompue"."""
-    if evenement in _en_cours:
-        _log(f"{evenement} sonne deja : pas de seconde alarme")
-        return None
-    _en_cours.add(evenement)
+    "absence" (journal seul), "muette" (reglee sur rien), "sans_son" ou "interrompue"."""
     if source is None:
         import voix_sources
         source = voix_sources.source_pour()
-    fil = threading.Thread(target=_alarme_sure, args=(evenement, texte, source, quand_fini), daemon=True,
-                           kwargs={"une_fois": une_fois, "rappel_sec": rappel_sec, "encore": encore},
+    cle = (evenement, ident) if ident is not None else evenement
+    with _garde:
+        if cle in _en_cours:
+            _log(f"{evenement} sonne deja : pas de seconde alarme")
+            return None
+        _en_cours.add(cle)
+    fil = threading.Thread(target=_alarme_sure, args=(cle, evenement, texte, source, quand_fini), daemon=True,
+                           kwargs={"une_fois": une_fois, "rappel_sec": rappel_sec, "encore": encore, "actualiser": actualiser},
                            name=f"alarme_{evenement}")
     fil.start()
     if attendre:

@@ -313,7 +313,12 @@ FORGET_SEC = 600
 # priorite des qu'ils apparaissent, ou qu'ils soient dans la zone recue,
 # une fois par appareil tant que le code dure.
 EMERGENCY_SQUAWKS = {"7500": "detournement", "7600": "panne_radio", "7700": "urgence"}
-EMERGENCY_FORGET_SEC = 1800
+# Heuristique locale, aucun code 7700 ne prouve un essai.
+SOL_CONFIRMATION_SEC = 60
+SOL_VITESSE_MAX = 15  # m/s, seulement a vitesse faible et sol explicite
+PERTE_SEC = 600
+_vol_recent = {}
+
 
 
 def _merge(remote, local):
@@ -343,35 +348,95 @@ def _urgence(state):
     }
 
 
+def _texte_urgence(info):
+    callsign = info["callsign"] or dire("avion.indicatif_inconnu")
+    if info["sol"] and info["squawk"] == "7700":
+        phrase = f"{callsign} signale une urgence générale au sol, code sept mille sept cents."
+    else:
+        phrase = dire(f"avion.urgence_{info['kind']}", callsign=callsign)
+    parts = [phrase]
+    if info["dist"] is not None:
+        parts.append(dire("avion.distance_kilometres", dist=format(info["dist"], ".0f")))
+    if info["alt"] and not info["sol"]:
+        parts.append(dire("avion.altitude_metres", altitude_m=format(info["alt"], ".0f")))
+    return " ".join(parts)
+
+
+def _etat_urgence(suivi):
+    if suivi.get("termine"):
+        return False
+    if time.time() - suivi["vu"] >= PERTE_SEC:
+        return "suivi_perdu"
+    return True
+
+
 def _check_emergencies(states, emergencies, now):
-    """Avions en code d'urgence (7500/7600/7700). Annonce en priorite, une
-    fois par appareil et par code, puis suit la distance tant que le code dure."""
+    """Le premier 7700 lent au sol est signale une fois. Le cache ne confirme rien."""
     import alerte_avion
+    import alarmes
     actifs = []
+    for key, suivi in list(emergencies.items()):
+        if now - suivi["vu"] >= PERTE_SEC:
+            del emergencies[key]
+    for icao, t in list(_vol_recent.items()):
+        if now - t >= PERTE_SEC:
+            del _vol_recent[icao]
     for state in states:
+        if len(state) <= IDX_SQUAWK:
+            continue
+        icao = state[IDX_ICAO24]
+        vu = state[4] or state[3]
+        horodate = isinstance(vu, (float, int))
+        if not horodate:
+            vu = now
+        if not icao or not -5 <= now - vu < PERTE_SEC:
+            continue
+        if state[IDX_ON_GROUND] is False and state[IDX_BARO_ALTITUDE] is not None:
+            _vol_recent[icao] = vu
+        code = str(state[IDX_SQUAWK] or "").strip()
+        if horodate and len(code) == 4 and all(c in "01234567" for c in code):
+            for key, ancien in list(emergencies.items()):
+                if key[0] == icao and key[1] != code and vu > ancien["vu"]:
+                    ancien["termine"] = True
+                    del emergencies[key]
         info = _urgence(state)
         if not info:
             continue
-        actifs.append(info)
-        key = (info["icao"], info["squawk"])
-        if now - emergencies.get(key, 0) <= EMERGENCY_FORGET_SEC:
+        key = (icao, code)
+        suivi = emergencies.get(key)
+        if suivi and vu <= suivi["vu"]:
             continue
-        emergencies[key] = now
-        callsign = info["callsign"] or dire("avion.indicatif_inconnu")
-        parts = [dire(f"avion.urgence_{info['kind']}", callsign=callsign)]
-        if info["dist"] is not None:
-            parts.append(dire("avion.distance_kilometres", dist=format(info["dist"], ".0f")))
-        if info["alt"]:
-            parts.append(dire("avion.altitude_metres", altitude_m=format(info["alt"], ".0f")))
-        parts.extend(alerte_avion.ouvrir(info))
-        import alarmes  # en boucle jusqu'au "compris" (2026-10-24)
-        alarmes.declencher(f"urgence_{info['squawk']}", " ".join(parts))
-        print(f"[adsb_watch] URGENCE {info['squawk']} : {callsign} ({info['icao']})")
+        if not suivi:
+            suivi = emergencies[key] = {"debut": vu, "active": False}
+        suivi.update(vu=vu, info=info)
+        sol_lent = (horodate and code == "7700" and state[IDX_ON_GROUND] is True and icao not in _vol_recent
+                    and info["vitesse"] is not None and 0 <= info["vitesse"] <= SOL_VITESSE_MAX
+                    and abs(info["vz"] or 0) <= 1)
+        if sol_lent and not suivi["active"] and vu - suivi["debut"] < SOL_CONFIRMATION_SEC:
+            if not suivi.get("signale"):
+                suivi["signale"] = True
+                alarmes.declencher("urgence_7700", _texte_urgence(info) +
+                    " Essai possible, à confirmer.", une_fois=True, ident=(icao, vu, "sol"))
+            continue
+        actifs.append(info)
+        if suivi["active"]:
+            if not suivi.get("absent") or alarmes.absence()[0]:
+                continue
+        suivi["active"] = True
+        suivi["absent"] = alarmes.absence()[0]
+        parts = alerte_avion.ouvrir(info)
+        texte = " ".join([_texte_urgence(info)] + parts)
+        def message(s=suivi, initial=texte, premier=vu):
+            return initial if s["vu"] == premier else _texte_urgence(s["info"])
+        def fin(resultat, s=suivi):
+            if resultat == "absence":
+                s["absent"] = True
+        alarmes.declencher(f"urgence_{code}", texte, ident=(icao, vu), quand_fini=fin,
+                           encore=lambda s=suivi: _etat_urgence(s), actualiser=message)
+        print(f"[adsb_watch] URGENCE {code} : {icao}")
     suite = alerte_avion.suivre(actifs, now)
-    if suite:
+    if suite and not alarmes.absence()[0] and not any(a["evenement"].startswith("urgence_") for a in alarmes.actives()):
         _speak_coordinated(suite)
-    for key in [k for k, t in emergencies.items() if now - t > EMERGENCY_FORGET_SEC]:
-        del emergencies[key]
 
 
 def main():
@@ -385,7 +450,7 @@ def main():
     # deja vu et toujours present reste muet tant qu'il ne disparait pas et
     # ne revient pas.
     known_aircraft = {}  # icao24 -> dernier instant vu
-    emergencies = {}  # (icao24, squawk) -> dernier instant vu : anti-repetition
+    emergencies = {}  # suivi par appareil et code
     # Appareils pour lesquels le son de survol a deja ete joue -- persiste
     # entre les passages (contrairement a known_aircraft) pour ne jouer le
     # son qu'une fois par passage au-dessus, meme sur plusieurs sondages
@@ -396,6 +461,7 @@ def main():
         remote = fetch_aircraft()
         local = adsb_local_watch.as_states()
         if remote is None and not local:
+            _check_emergencies([], emergencies, time.time())
             time.sleep(POLL_INTERVAL_SEC)
             continue
         states, local_only = _merge(remote or [], local)
@@ -403,6 +469,10 @@ def main():
 
         _check_emergencies(states, emergencies, now)
         _publish_air_context(states)
+        # Ne pas attendre le verrou audio de notre propre alarme avant la prochaine observation.
+        import alarmes
+        urgence_sonore = any(a["evenement"].startswith("urgence_") for a in alarmes.actives())
+        urgence_sonore |= any(e["active"] and e["vu"] == e["debut"] for e in emergencies.values())
         # Veille helicopteres (lib/helicos.py) : annonces a part, sondage
         # plus serre tant qu'il y en a un dans le rayon.
         try:
@@ -447,7 +517,7 @@ def main():
                 print(f"[adsb_watch] nouvel appareil : {callsign} ({icao24}), {dist:.0f} km")
 
             if dist <= OVERHEAD_RADIUS_KM:
-                if icao24 not in overhead_announced:
+                if not urgence_sonore and icao24 not in overhead_announced:
                     _announce_flyby(callsign)
                     overhead_announced.add(icao24)
                     print(f"[adsb_watch] survol direct : {callsign} ({icao24}), {dist:.1f} km")
@@ -457,7 +527,7 @@ def main():
         # Annonce GROUPEE (2026-10-08) : un seul message pour tous les nouveaux
         # appareils du passage ("3 avions detectes : ..."), au lieu d'une
         # annonce par avion.
-        if nouveaux:
+        if nouveaux and not urgence_sonore:
             # Morceaux (lib/annonce_morceaux.py, 2026-10-18) : la tete ("Avion
             # detecte", "3 avions detectes", de 1 a 10 prefabriquees) vient du
             # cache ; indicatifs et details, qui changent, sont calcules juste avant.

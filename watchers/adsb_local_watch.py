@@ -155,6 +155,7 @@ def as_states(max_age_sec=KEEP_SEC):
             continue
         s = [None] * 18
         s[0], s[1] = e["icao24"], e["callsign"] or None
+        s[3] = s[4] = e.get("t")  # distinguer deux receptions du meme cache
         s[5], s[6], s[7], s[8] = e["lon"], e["lat"], e["alt_m"], e["on_ground"]
         s[9] = e.get("vitesse")
         s[10] = e.get("cap")

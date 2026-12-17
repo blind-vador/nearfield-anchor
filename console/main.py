@@ -270,6 +270,8 @@ def _match(line):
     "journal capteurs" ou "archives satellites" ne doivent pas ouvrir la
     commande capteurs ou satellites (lib/journaux.py)."""
     tokens = matcher.normalize(line).split()
+    if tokens in (["retour"], ["present"], ["presente"]):
+        return next(c for c in commands.COMMANDS if c.name == "absence"), 100
     # "journal des rejets" / "rejets" : le journal des candidats ecartes, pas
     # le journal normal (qui happe tout ce qui commence par "journal").
     if "rejets" in tokens or "rejet" in tokens:
@@ -492,6 +494,8 @@ def run_command(line, key_source, last_response):
     if cmd.name == "mes capteurs":
         import capteurs_cmd
         return capteurs_cmd.run(line, key_source, voix.say, out)
+    if cmd.name == "absence":
+        return commands.commande_absence(line)
     if cmd.name == "compris":
         import alarmes
         import plantes_alertes

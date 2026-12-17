@@ -504,12 +504,56 @@ def _retirer_protection(announce):
 # redémarrer / éteindre : en tete de liste pour que toute ligne qui les
 # mentionne passe par la confirmation, et SANS phrases d'exemple : jamais
 # declenches par le repli flou, uniquement par mot-cle explicite.
+def commande_absence(line):
+    """Le texte libre est accepte, mais un rapprochement flou ne coupe jamais le son."""
+    import alarmes
+    import matcher
+    import re
+    texte = matcher.normalize(line).replace("abscence", "absence")
+    mots = set(texte.split())
+    if (mots & {"etat", "statut", "verifie", "est", "quoi", "comment", "quand", "pas", "jamais"}
+            or "?" in line):
+        actif, fin = alarmes.absence()
+        if not actif:
+            return "Mode absence désactivé."
+        return "Mode absence actif " + (time.strftime("jusqu’au %d/%m à %H heures %M.", time.localtime(fin))
+                                       if fin else "jusqu’à ton retour.")
+    if (texte in ("retour", "present", "presente") or "je suis de retour" in texte
+            or "je suis rentre" in texte or "je suis rentree" in texte
+            or ("absence" in mots and mots & {"arrete", "arret", "desactive", "desactiver", "stop",
+                                              "quitte", "annule", "fin", "off", "retour", "coupe"})):
+        alarmes.regler_absence(False)
+        return "Mode absence désactivé. Les alarmes peuvent à nouveau sonner."
+    debut = (r"(?:(?:peux tu |merci de |je voudrais |s il te plait )?"
+             r"(?:(?:active|activer|mets|mettre|passe|passer|lance) )?(?:(?:le|en) )?"
+             r"(?:mode )?(?:absence|absent|absente)|je (?:serai|suis|vais etre) absent(?:e)?|"
+             r"je (?:pars|m absente)(?: en vacances)?)")
+    nombres = "un une deux trois quatre cinq six sept huit neuf dix onze douze".split()
+    match = re.fullmatch(debut + r"(?: (?:pour |pendant |durant )?([0-9]{1,3}|" + "|".join(nombres)
+                         + r") (minutes?|heures?|jours?|semaines?))?(?: s il te plait)?", texte)
+    if not match:
+        return "Réglage inchangé. Dis absence, absence trois jours, état absence, ou retour."
+    valeur, unite = match.groups()
+    duree = 0
+    if valeur:
+        n = int(valeur) if valeur.isdigit() else max(1, nombres.index(valeur))
+        if not n:
+            return "Durée nulle. Réglage inchangé."
+        duree = n * {"minute": 60, "heure": 3600, "jour": 86400, "semaine": 604800}[unite.rstrip("s")]
+    alarmes.regler_absence(True, duree)
+    delai = "pour " + nombre(n, unite.rstrip("s")) if duree else "jusqu’à ton retour"
+    return f"Mode absence activé {delai}. Les alarmes restent au journal, sans sonnerie."
+
+
 COMMANDS = [
     # En tete (2026-10-19) : "simulation imprimante", "simulation meteo"... restent
     # des simulations, et ne sont jamais prises par la commande de leur sujet.
     Command("simulation", "simule les annonces : train, avion, météo, crue, bus, radio, disque, imprimante, ou tout", None,
             keywords=["simulation", "simulations", "simule", "simuler"],
             examples=["simulation"]),
+    Command("absence", "suspend les sonneries sans arrêter la surveillance. Absence trois jours, état absence ou retour.", None,
+            keywords=["absence", "abscence", "absent", "absente", "je pars", "je m absente", "je suis de retour",
+                      "je suis rentre", "je suis rentree"], examples=[]),
     Command("redémarrer maintenant", "redémarre le Pi tout de suite, sans attendre que les logiciels et les machines se mettent en sécurité",
             _power("reboot", "commandes.redemarrage_pi", attendre=False),
             keywords=["redemarre maintenant", "redemarrer maintenant", "reboot maintenant"],

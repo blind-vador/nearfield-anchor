@@ -180,7 +180,12 @@ def _alimentation():
 
 def _sous_tension():
     """Alarme en boucle jusqu'au "compris" (2026-10-24, "oui absolument")."""
-    alarmes.declencher("sous_tension", dire("systeme_veille.sous_tension_alarme"), source="systeme")
+    def encore():
+        m = re.search(r"0x([0-9a-f]+)", _sortie(["vcgencmd", "get_throttled"]))
+        return not m or bool(int(m.group(1), 16) & 1)
+
+    alarmes.declencher("sous_tension", dire("systeme_veille.sous_tension_alarme"),
+                       source="systeme", encore=encore)
 
 
 class _Horloge:
@@ -722,8 +727,14 @@ class _Dongle:
         self.vu = max(x["t"] for x in nouvelles)
         recentes = dongle_fige.reinits_depuis(time.time() - DONGLE_REPETE_SEC)
         if len(recentes) >= DONGLE_REPETE and _une_fois("dongle_repete", DONGLE_REPETE_SEC):
-            alarmes.declencher("veille_plantee", dire("systeme_veille.dongle_repete", n=nombre(len(recentes), "fois")),
-                               source="systeme")
+            def compte():
+                return len(dongle_fige.reinits_depuis(time.time() - DONGLE_REPETE_SEC))
+
+            def message():
+                return dire("systeme_veille.dongle_repete", n=nombre(compte(), "fois"))
+
+            alarmes.declencher("veille_plantee", message(), source="systeme",
+                               encore=lambda: compte() >= DONGLE_REPETE, actualiser=message)
             return
         derniere = nouvelles[-1]
         _jouer("peripherique_branche", dire("systeme_veille.dongle_reinit" if derniere.get("ok")
@@ -766,9 +777,21 @@ def _antenne():
             if resultat == "compris":
                 _derniers["antenne_compris"] = derniere
         _log("antenne_muette")
-        alarmes.declencher("antenne_muette", dire("systeme_veille.antenne_muette",
-                                                  heures=nombre(round(age / 3600), "heure")),
-                           source="systeme", quand_fini=fini)
+        def message():
+            minutes = max(0, int((time.time() - derniere) // 60))
+            h, m = divmod(minutes, 60)
+            duree = nombre(h, "heure") + (" et " + nombre(m, "minute") if m else "")
+            return dire("systeme_veille.antenne_muette", heures=duree)
+
+        def encore():
+            if os.path.getmtime(DERNIERE_TRAME) > derniere:
+                return False
+            if _sortie(["systemctl", "is-active", "radio-watch"]) in ("inactive", "failed"):
+                return "veille_arretee"
+            return True
+
+        alarmes.declencher("antenne_muette", message(), source="systeme", quand_fini=fini,
+                           encore=encore, actualiser=message)
 
 
 def _sonde_sol():
