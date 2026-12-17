@@ -232,6 +232,39 @@ class Conseil(Base):
 
 
 class Attribution(Base):
+    def test_equilibre_et_retrait(self):
+        cles = [{"ident": i, "prise_en_charge": True} for i in "ABC"]
+        cibles = [{"nom": str(n)} for n in range(12)]
+        reg = {"cles": {i: {"niveaux": {c["nom"]: 5 for c in cibles}} for i in "ABC"}}
+        for nb in (1, 2, 3):
+            att = recepteurs.attribution(cles[:nb], reg, cibles)
+            for i in "ABC"[:nb]:
+                self.assertEqual(list(att.values()).count(i), 12 // nb)
+        for n in range(6, 12):
+            reg["cles"]["B"]["niveaux"][str(n)] = 0
+        att = recepteurs.attribution(cles[:2], reg, cibles)
+        self.assertEqual(list(att.values()).count("B"), 6)
+
+    def test_conflit_entre_processus(self):
+        import multiprocessing
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"NF_CLE": "A"}), mock.patch.object(
+                recepteurs.chemins, "base", side_effect=lambda n: os.path.join(tmp, n)):
+            ctx = multiprocessing.get_context("fork")
+            def verifier(f, attendu):
+                def enfant():
+                    with recepteurs.reserver([recepteurs.canal(f)]) as libre:
+                        if libre != attendu:
+                            raise AssertionError((f, libre, attendu))
+                proc = ctx.Process(target=enfant)
+                proc.start()
+                proc.join(3)
+                self.assertEqual(proc.exitcode, 0)
+            with recepteurs.reserver([recepteurs.canal(446000000)]) as libre:
+                self.assertTrue(libre)
+                verifier(446000100, False)
+                verifier(446012500, True)
+            verifier(446000100, True)
+
     def test_avant_toute_mesure_la_premiere_fait_tout(self):
         recepteurs.recenser()
         att = recepteurs.attribution(recepteurs.detecter(), {"cles": {}}, CIBLES)

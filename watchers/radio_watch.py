@@ -3818,7 +3818,7 @@ def _presenter_banc(freq, mode, band_label, target, level_db, log_session, res, 
     return True
 
 
-def _banc_seul(freq, mode, band_label, target, level_db, log_session, gain):
+def _banc_seul(freq, mode, band_label, target, level_db, log_session, gain, ouvrir_audio):
     """Aucune compagne : le Pi fait le banc lui-meme. None si le dongle refuse."""
     import banc_local
     print(f"[radio_watch] {freq / 1e6:.4f} MHz : pas de compagne, banc AM/FM/BLU sur le Pi (gain {gain} dB)")
@@ -3830,6 +3830,7 @@ def _banc_seul(freq, mode, band_label, target, level_db, log_session, gain):
             return None
         try:
             banc_local.verifier_numerique(res)
+            ouvrir_audio()
             return _presenter_distant(freq, mode, band_label, target, level_db, log_session, res)
         except Exception as exc:
             print(f"[radio_watch] presentation du banc du Pi : {exc!r}")
@@ -4233,7 +4234,7 @@ def _presenter_distant(freq, mode, band_label, target, level_db, log_session, re
 BANC_PI_MAX_C = 68.0   # sans compagne, au-dela le Pi ne fait plus le banc lui-meme
 
 
-def _demod_deleguee(freq, mode, band_label, target, level_db, log_session, banc=False):
+def _demod_deleguee(freq, mode, band_label, target, level_db, log_session, ouvrir_audio, banc=False):
     """Intermediaire local/distant. Si le Pi doit deleguer (offload thermique)
     ET qu'une compagne "numerique" est libre : sert rtl_tcp, fait demoduler la
     fenetre a distance (demod.distant, plein demod), la presente, rend True/False
@@ -4267,7 +4268,7 @@ def _demod_deleguee(freq, mode, band_label, target, level_db, log_session, banc=
             return None
         import gain_ecoute
         return _banc_seul(freq, mode, band_label, target, level_db, log_session,
-                          gain_ecoute.choisir(freq, NUMERIQUE_GAIN))
+                          gain_ecoute.choisir(freq, NUMERIQUE_GAIN), ouvrir_audio)
     try:
         import compagnon
         host = compagnon._local_ip()
@@ -4335,9 +4336,10 @@ def _demod_deleguee(freq, mode, band_label, target, level_db, log_session, banc=
             if res and res.get("erreur"):
                 print(f"[radio_watch] demod deleguee {freq / 1e6:.4f} MHz : {res['erreur']}, demod locale")
             if banc:      # la compagne n'a pas repondu : le banc n'est pas perdu pour autant
-                return _banc_seul(freq, mode, band_label, target, level_db, log_session, gain_fenetre)
+                return _banc_seul(freq, mode, band_label, target, level_db, log_session, gain_fenetre, ouvrir_audio)
             return None   # echec distant -> repli local (le dongle est de nouveau libre)
         try:
+            ouvrir_audio()
             return _presenter_distant(freq, mode, band_label, target, level_db, log_session, res)
         except Exception as exc:
             # Jamais laisser une erreur de presentation faire tomber le scanner :
@@ -4527,6 +4529,14 @@ def _noter_relais(freq, metrics, pcm=None, taux=0):
 
 
 def _handle_candidate(freq, mode, band_label, target=None, level_db=None):
+    with recepteurs.reserver([recepteurs.canal(freq, 200000 if mode == "wfm" else 12500)]) as libre:
+        if not libre:
+            print(f"[radio_watch] {freq} Hz deja en cours sur une autre cle, candidat suivant")
+            return False
+        return _traiter_candidat(freq, mode, band_label, target, level_db)
+
+
+def _traiter_candidat(freq, mode, band_label, target=None, level_db=None):
     if ignores.frequence_ignoree(freq):
         print(f"[radio_watch] {freq / 1e6:.4f} MHz ignoree (commande ignorer), on passe")
         return False
@@ -4559,11 +4569,17 @@ def _handle_candidate(freq, mode, band_label, target=None, level_db=None):
 
 def _ecoute_candidat(freq, mode, band_label, target=None, level_db=None, dernier=True, prelisten_max=None,
                      banc=False):
-    # Verrou audio partage avec adsb_watch.py (processus separe) : garantit
-    # qu'aucune annonce d'avion ne chevauche l'annonce/diffusion/son de fin
-    # d'un candidat radio. Tenu pendant tout le cycle actif, relache des que
-    # termine (y compris en cas d'echec/candidat ecarte).
-    lock = audio_lock.acquire()
+    # La capture et la demodulation de deux cles peuvent avancer ensemble.
+    # Seule la presentation possede le haut-parleur et la cible de la console.
+    lock = None
+
+    def ouvrir_audio():
+        nonlocal lock
+        if lock is None:
+            lock = audio_lock.acquire()
+            sound_player.set_recording_session(log_session)
+            noise_signatures.capture_started("rtl_fm", freq, mode, band_label, target)
+
     # Journal audio (radio_log.py, 2026-08-31, demande explicite) : une
     # session par candidat, activee pour toute la duree du cycle -- tout
     # son joue via play_sound_effect() (habillage + annonce TTS cloud) y
@@ -4572,10 +4588,7 @@ def _ecoute_candidat(freq, mode, band_label, target=None, level_db=None, dernier
     # stream_until_quiet(). Sauvegardee seulement si un vrai signal a ete
     # entendu -- un candidat ecarte comme bruit n'est pas archive.
     log_session = radio_log.RadioLogSession(band_label, exiger_contenu=True)
-    sound_player.set_recording_session(log_session)
     saved = False
-    # Ce qu'on entend maintenant : cible de "verrouille" pendant l'ecoute.
-    noise_signatures.capture_started("rtl_fm", freq, mode, band_label, target)
     global _bruts_candidat, _last_stream_raw
     _bruts_candidat = []
     _last_stream_raw = (b"", 22050)   # pas le son du candidat d'avant
@@ -4585,13 +4598,14 @@ def _ecoute_candidat(freq, mode, band_label, target=None, level_db=None, dernier
         # est libre, TOUTE la demod de la fenetre part a distance (numerique + FM
         # sur un seul flux) ; sinon None -> demod locale habituelle ci-dessous.
         if mode == "nfm" or banc:
-            presente = _demod_deleguee(freq, mode, band_label, target, level_db, log_session, banc=banc)
+            presente = _demod_deleguee(freq, mode, band_label, target, level_db, log_session, ouvrir_audio, banc=banc)
             if presente is None and banc:
                 log_session.discard()
                 return None   # banc indisponible ou en echec : l'appelant reprend le chemin local
             if presente is not None:
                 saved = presente is True
                 return presente   # False : deja range aux rejets, les autres modulations regardent encore
+        ouvrir_audio()
         # Prise unique (2026-10-25) : FM et decodeurs numeriques sur le meme flux,
         # en meme temps ; sinon (interrupteur, echec) l'ancien enchainement.
         prise = _ouvrir_prise(freq) if mode == "nfm" and prise_unique.active() else None
@@ -4686,10 +4700,11 @@ def _ecoute_candidat(freq, mode, band_label, target=None, level_db=None, dernier
     finally:
         _etiqueter_bruts()
         _bruts_candidat = None
-        noise_signatures.capture_ended()
-        sound_player.set_recording_session(None)
-        audio_lock.release(lock)
-        if saved and lock.silent:
+        if lock is not None:
+            noise_signatures.capture_ended()
+            sound_player.set_recording_session(None)
+            audio_lock.release(lock)
+        if saved and lock is not None and lock.silent:
             # Journal ouvert : capte en silence, une phrase courte previent.
             journal_notice()
 
@@ -4781,7 +4796,11 @@ def scan_fm_band(band):
             frequences_actives.visiter(active)
 
     mesure = noter_mesure if "stations_mesurees" in band else None
-    candidates = check_channels_relative(band["channels"], span_hz=span_hz, margin_db=margin_db, mesure=mesure)
+    plages = [recepteurs.canal(f, span_hz) for f in band["channels"]]
+    with recepteurs.reserver(plages) as libre:
+        if not libre:
+            return False
+        candidates = check_channels_relative(band["channels"], span_hz=span_hz, margin_db=margin_db, mesure=mesure)
     if band["name"].startswith("relais_"):
         relais.note_ecoutes(band["channels"])  # audibilite des relais appris (commande "relais")
     for freq, db in candidates:
@@ -4805,7 +4824,10 @@ def scan_sweep_band(band):
     # reste jamais explore (doctrine : balayer toute la bande). On ouvre sur le
     # premier pic retenu par _handle_candidate ; un pic de bruit ecarte ne fait
     # plus abandonner toute la bande, on passe au suivant.
-    peaks = sweep_band_peaks_relative(band["low_hz"], band["high_hz"], band["step_hz"], margin_db=margin_db)
+    with recepteurs.reserver([(band["low_hz"], band["high_hz"])]) as libre:
+        if not libre:
+            return None
+        peaks = sweep_band_peaks_relative(band["low_hz"], band["high_hz"], band["step_hz"], margin_db=margin_db)
     for freq, db in peaks:
         if _lock_pending():   # la console demande la main : on ne finit pas la liste
             break
@@ -5362,9 +5384,11 @@ def main():
             print(f"[radio_watch] attention indisponible ({exc!r}), tourniquet simple")
             plan = ([("airband", w, w["name"], w.get("dwell_sec", 15), 0) for w in mes_fenetres]
                     + [("data", name, name, dwell, 0) for name, dwell in attention.DATA_WINDOWS.items()]
-                    + ([("sweep", mes_bandes[sweep_idx % len(mes_bandes)], "", None, 0)] if mes_bandes else []))
+                    + ([("sweep", mes_bandes[sweep_idx % len(mes_bandes)], mes_bandes[sweep_idx % len(mes_bandes)]["name"], None, 0)] if mes_bandes else []))
             sweep_idx += 1
-        for kind, obj, target, dwell, air_boost in plan:
+        plan = list(plan)
+        initial = len(plan)
+        for etape, (kind, obj, target, dwell, air_boost) in enumerate(plan):
             if _lock_pending():
                 break
             # Programme fait en debut de cycle : un mode restreint ou un interet
@@ -5372,7 +5396,7 @@ def main():
             if attention._disabled(target):
                 print(f"[radio_watch] {target} saute (mode restreint ou interet désactivé)")
                 continue
-            if kind == "data" and not recepteurs.a_moi(obj):
+            if not recepteurs.a_moi(target or obj["name"]):
                 continue  # une autre cle tient cette fenetre
             dwell = recepteurs.duree(target or obj, dwell)   # niveau de 1 a 5 : temps d'ecoute
             _meteo_scan_if_requested()  # la console attend son bulletin : on n'attend pas la fin du cycle
@@ -5382,17 +5406,26 @@ def main():
             # remise a zero de la cle par le noyau (journalctl -k).
             print(f"[radio_watch] fenetre {kind} {target or obj.get('name', '') if isinstance(obj, dict) else target or obj}")
             if kind == "airband":
-                hit = airband_bridge.scan_window(obj, dwell_sec=dwell)
-                reprise = airband_bridge.reprendre()
+                plages = [recepteurs.canal(f, 25000) for f, _ in obj.get("channels", [])]
+                with recepteurs.reserver(plages or recepteurs.plages_cible(target)) as libre:
+                    hit = airband_bridge.scan_window(obj, dwell_sec=dwell) if libre else None
+                reprise = airband_bridge.reprendre() if libre else None
                 if reprise and not hit and not _lock_pending():
                     # La fenetre n'a qu'une modulation : ce qu'elle n'a pas compris
                     # passe tout de suite par tous les decodeurs (2026-11-13).
                     freq_r, mode_r, nom_r, fenetre_r = reprise
                     hit = _handle_candidate(freq_r, mode_r, nom_r, target=fenetre_r)
             elif kind == "data":
-                hit = DATA_SCANNERS[obj](dwell_sec=dwell)
+                with recepteurs.reserver(recepteurs.plages_cible(obj)) as libre:
+                    hit = DATA_SCANNERS[obj](dwell_sec=dwell) if libre else None
             else:
                 hit = scan_sweep_band(obj)
+                libre = hit is not None
+            if not libre:
+                if etape < initial:
+                    plan.append(plan[etape])
+                print(f"[radio_watch] {target} occupe par une autre cle, report sans visite")
+                continue
             if hit:
                 activity = True
             if target:

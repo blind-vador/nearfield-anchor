@@ -29,7 +29,7 @@ et occupation. Le CONSEIL de 0 a 5 compare les cles entre elles, cible par cible
 
 Niveaux : par cle et par cible, de 0 (desactive) a 5 (maximal), regles dans la
 commande "antennes" (conseil d'une touche, Entree valide, Echap annule). Une
-cible est ecoutee par la cle qui a le plus haut niveau ; le niveau regle aussi
+cible est confiee a une seule cle compatible selon la charge. Le niveau regle aussi
 son temps d'ecoute (DUREE_NIVEAU). Mesure terminee : la cle nouvelle prend les
 niveaux conseilles, en attendant que l'utilisateur les valide ou les change.
 Repli : une cle absente ou en mesure ne tient plus rien, ses cibles passent a
@@ -626,29 +626,61 @@ def utilisables(cles, registre):
 
 
 def attribution(cles, registre, cibles):
-    """{cible: ident ou None}. Une cible va a la cle utilisable de plus haut
-    niveau (> 0) ; a egalite, au meilleur conseil, puis a la moins chargee, puis
-    dans l'ordre USB. Aucune cle utilisable n'a de niveaux (avant toute mesure) :
-    la premiere fait tout, comme avant."""
+    """Affecter les cibles exclusives avant de repartir les cibles partagees."""
     fiches = registre.get("cles", {})
     utiles = utilisables(cles, registre)
     if not utiles:
         return {c["nom"]: None for c in cibles}
     if not any(fiches.get(i, {}).get("niveaux") for i in utiles):
         return {c["nom"]: utiles[0] for c in cibles}
-    charge = {i: 0 for i in utiles}
-    att = {}
-    for c in cibles:
-        candidats = [i for i in utiles if (fiches.get(i, {}).get("niveaux") or {}).get(c["nom"], 0) > 0]
-        if not candidats:
-            att[c["nom"]] = None
+    charge = dict.fromkeys(utiles, 0)
+    att = dict.fromkeys(c["nom"] for c in cibles)
+    options = {n: [i for i in utiles if (fiches.get(i, {}).get("niveaux") or {}).get(n, 0) > 0]
+               for n in att}
+    # Une preference d'un niveau vaut deux cibles de charge. Le niveau zero
+    # reste une exclusion absolue. Un calcul deterministe dans chaque cycle.
+    for nom in sorted(att, key=lambda n: len(options[n])):
+        if not options[nom]:
             continue
-        choisie = max(candidats, key=lambda i: ((fiches[i].get("niveaux") or {}).get(c["nom"], 0),
-                                                (fiches[i].get("conseil") or {}).get(c["nom"], 0),
-                                                -charge[i], -utiles.index(i)))
-        charge[choisie] += 1
-        att[c["nom"]] = choisie
+
+        def cout(i):
+            niveau = fiches[i]["niveaux"][nom]
+            conseil = (fiches[i].get("conseil") or {}).get(nom, 0)
+            return charge[i] - 2 * niveau, -niveau, -conseil, utiles.index(i)
+
+        ident = min(options[nom], key=cout)
+        charge[ident] += 1
+        att[nom] = ident
     return att
+
+
+@contextlib.contextmanager
+def reserver(plages):
+    """Verrous POSIX par intervalle en Hz, sans attente ni etat apres un crash.
+    Une seule reservation par processus a la fois. Fermer libere tous ses intervalles.
+    """
+    if not moi() or not plages:
+        yield True
+        return
+    with open(chemins.base("spectre.lock"), "a+b") as fichier:
+        try:
+            for bas, haut in plages:
+                debut = max(0, int(bas))
+                fcntl.lockf(fichier, fcntl.LOCK_EX | fcntl.LOCK_NB, int(haut) - debut + 1, debut)
+        except (BlockingIOError, PermissionError):
+            libre = False
+        else:
+            libre = True
+        yield libre
+
+
+def canal(freq, largeur=12500):
+    demi = int(largeur) // 2
+    return (int(freq) - demi, int(freq) + demi - 1)
+
+
+def plages_cible(nom):
+    return next((c["plages"] for c in courant()["cibles"] if c["nom"] == nom), [])
 
 
 def niveau(ident, cible, registre):
