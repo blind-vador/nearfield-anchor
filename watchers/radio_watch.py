@@ -2594,6 +2594,11 @@ def _arreter_cycle(ident):
             proc.kill()
             proc.wait(timeout=5)
         print(f"[radio_watch] cycle de la cle {ident} arrete", flush=True)
+    if proc is not None:
+        # Un rtl_tcp peut survivre au thread qui le pilotait. Un groupe par
+        # cycle, pour ne jamais interrompre la cle voisine ou le superviseur.
+        import lecture_flux
+        lecture_flux.fermer_groupe(proc.pid, ident)
 
 
 def _rang_libre(rangs):
@@ -2603,7 +2608,8 @@ def _rang_libre(rangs):
 def _lancer_cycle(ident):
     rang = _rang_libre(_rangs)
     env = dict(os.environ, NF_CLE=ident, NF_RANG=str(rang))
-    _cycles[ident] = subprocess.Popen([sys.executable, "-u", os.path.abspath(__file__)], env=env)
+    _cycles[ident] = subprocess.Popen([sys.executable, "-u", os.path.abspath(__file__)], env=env,
+                                     start_new_session=True)
     _rangs[ident] = rang
     print(f"[radio_watch] cycle de la cle {ident} lance (rang {rang})", flush=True)
 

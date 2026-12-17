@@ -130,39 +130,49 @@ def _contexte(dev):
     return ctx
 
 
-def _ma_cle():
-    """Nom sysfs de la cle de ce cycle (lib/recepteurs.py, 2026-12-12 : avec
-    plusieurs cles, trouver() rendait toujours la premiere dans l'ordre USB, meme
-    quand c'etait une autre qui etait figee), ou None."""
-    try:
-        import recepteurs
-        cles = recepteurs.detecter(SYS)
-        if len(cles) < 2:
-            return None   # une seule cle : trouver() suffit
-        ident = recepteurs.ma_cle()
-        return next((c["usb"] for c in cles if c["ident"] == ident), None)
-    except Exception:
-        return None
+def _cible():
+    """Pas de repli sur la voisine si le cycle vient de perdre sa cle."""
+    import recepteurs
+    cles = [c for c in recepteurs.detecter(SYS) if c["prise_en_charge"]]
+    ident = recepteurs.moi()
+    if not ident and len(cles) == 1:
+        return cles[0]
+    return next((c for c in cles if c["ident"] == ident), None)
+
+
+def _verrou():
+    import fcntl
+    verrou = open(ETAT + ".lock", "a")
+    fcntl.flock(verrou, fcntl.LOCK_EX)
+    return verrou
 
 
 def signaler(source, detail="", sur=True):
-    """Un lecteur du dongle n'a rien recu. Rend True si on vient de le reinitialiser."""
+    """Reservations et compteurs par recepteur. Historique commun."""
+    cible = _cible()
+    if not cible:
+        print(f"[dongle_fige] {source} : cle absente ou ambigue, aucune reinitialisation", flush=True)
+        return False
+    dev, ident = cible["usb"], cible["ident"]
     now = time.time()
-    etat = _lire()
-    if not sur:
-        soupcons = [t for t in etat.get("soupcons", []) if now - t < SOUPCONS_FENETRE_SEC] + [now]
-        etat["soupcons"] = soupcons
-        if len(soupcons) < SOUPCONS_MIN:
+    with _verrou():
+        etat = _lire()
+        cle = etat.setdefault("cles", {}).setdefault(ident, {})
+        if not sur:
+            cle["soupcons"] = [t for t in cle.get("soupcons", []) if now - t < SOUPCONS_FENETRE_SEC] + [now]
             _ecrire(etat)
+            if len(cle["soupcons"]) < SOUPCONS_MIN:
+                return False
+        precedente = cle.get("derniere")
+        if precedente is not None and now - precedente < REINIT_ECART_SEC:
             return False
-    if now - etat.get("derniere", 0) < REINIT_ECART_SEC:
+        cle.update(derniere=now, soupcons=[])
         _ecrire(etat)
-        return False
-    dev = _ma_cle() or trouver()
-    if not dev:
-        print(f"[dongle_fige] {source} : dongle introuvable, rien a reinitialiser", flush=True)
-        return False
     ctx = _contexte(dev)
+    actuelle = _cible()
+    if not actuelle or any(actuelle[k] != cible[k] for k in ("ident", "usb", "devnum", "serie")):
+        print(f"[dongle_fige] {ident} : branchement change, annulation", flush=True)
+        return False
     try:
         r = subprocess.run(HELPER + [dev], capture_output=True, text=True, timeout=30)
         ok = r.returncode == 0
@@ -171,23 +181,28 @@ def signaler(source, detail="", sur=True):
         ok, message = False, repr(exc)
     print(f"[dongle_fige] {source} : {detail[:160]} -> reinitialisation USB de {dev} : "
           f"{'faite' if ok else 'echec'} ({message}) ; contexte {ctx}", flush=True)
-    precedente = etat.get("derniere")
-    etat.update(derniere=now, soupcons=[])
-    etat["reinits"] = (etat.get("reinits") or [])[-(HISTORIQUE_MAX - 1):] + [
-        {"t": now, "source": source, "detail": detail[:200], "ok": ok, "contexte": ctx,
-         "depuis_reinit_s": round(now - precedente) if precedente else None}]
-    _ecrire(etat)
+    with _verrou():
+        etat = _lire()
+        etat["derniere"] = max(now, etat.get("derniere", 0))
+        etat["reinits"] = (etat.get("reinits") or [])[-(HISTORIQUE_MAX - 1):] + [
+            {"t": time.time(), "source": source, "detail": detail[:200], "ok": ok, "contexte": ctx,
+             "ident": ident, "usb": dev, "depuis_reinit_s": round(now - precedente) if precedente else None}]
+        _ecrire(etat)
     if ok:
-        time.sleep(APRES_REINIT_SEC)   # le temps que le noyau le remette en service
+        time.sleep(APRES_REINIT_SEC)
     return ok
 
 
 def remis(source):
-    """Le dongle rend des echantillons : les soupcons s'effacent."""
-    etat = _lire()
-    if etat.get("soupcons"):
-        etat["soupcons"] = []
-        _ecrire(etat)
+    ident = os.environ.get("NF_CLE")
+    if not ident:
+        ident = (_cible() or {}).get("ident")
+    if ident and _lire().get("cles", {}).get(ident, {}).get("soupcons"):
+        with _verrou():
+            etat = _lire()
+            cle = etat.get("cles", {}).get(ident, {})
+            cle["soupcons"] = []
+            _ecrire(etat)
 
 
 def reinits_depuis(t):
