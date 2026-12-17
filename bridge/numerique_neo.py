@@ -342,6 +342,7 @@ def decoder(host, port, freq_hz, gain, seconds, ppm=0, max_seconds=None, mode="-
         if ecoule >= seconds and not en_act:
             break
         time.sleep(0.25)
+    duree_signal = time.time() - debut
     for d in decs:
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
             if d["proc"].poll() is not None:
@@ -391,7 +392,7 @@ def decoder(host, port, freq_hz, gain, seconds, ppm=0, max_seconds=None, mode="-
     max_hits = max((c["hits"] for c in cand), default=0)
     res["sync_hits"] = max_hits
     res["digital_actif"] = bool(res["numerique_confirme"] or any(
-        c["hits"] >= 15 and c["hits"] / max(duree, 1.0) >= 1.3 for c in cand))
+        c["hits"] >= 15 and c["hits"] / max(duree_signal, 1.0) >= 1.3 for c in cand))
     # Audio ANALOGIQUE (-fA / -6) : seulement si AUCUNE porteuse numerique active
     # (sinon ce serait le bruit du numerique). Gate grossier : le Pi raffine (RNNoise).
     res["audio_wav"] = None

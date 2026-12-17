@@ -38,12 +38,36 @@ class Base(unittest.TestCase):
 
 
 class Actives(Base):
+    def test_regrouper_les_hypotheses(self):
+        from unittest.mock import patch
+        a, b = 467237408, 467400141
+        bandes = [{"name": "actives_nfm", "channels": [a]},
+                  {"name": "stations_-fs", "channels": [a+100, b]},
+                  {"name": "stations_lsb", "channels": [a-80]}]
+        with patch("dmr_registre.targets", return_value=[{"freq_hz": a}]):
+            groupes = list(fa.regrouper(bandes, lambda f: f != b))
+            self.assertEqual(len(groupes), 1)
+            self.assertEqual(groupes[0]["stations_mesurees"], [a+100, a-80])
+            self.assertEqual(groupes[0]["actives_mesurees"], [a])
+
+    def test_registre_et_proprietaire(self):
+        from unittest.mock import patch
+        a, b = 467237408, 467400141
+        with patch("dmr_registre.targets", return_value=[{"freq_hz": a}, {"freq_hz": b}]), \
+             patch("dmr_filtres.freq_state", side_effect=lambda f: "favori" if f == a else "ignore"):
+            self.assertEqual(fa.bands(proprietaire=lambda f: f == b), [])
+            self.assertEqual(fa.bands(proprietaire=lambda f: f == a)[0]["channels"], [a])
+            fa.visiter(a)
+            self.assertFalse(fa.bands())
+
     def test_trafic_non_vocal_revisite_des_la_deuxieme_fois(self):
         fa.noter(446_100_000, "numerique", protocole="DMR")
         self.assertFalse(fa.bands())
         fa.noter(446_100_000, "numerique", protocole="DMR")
         b = fa.bands()
         self.assertEqual(b[0]["channels"], [446_100_000])
+        self.assertTrue(fa.bands(), "une planification sans mesure ne compte pas")
+        fa.visiter(446_100_000)
         self.assertFalse(fa.bands(), "visite deja faite : on attend")
         self.assertEqual(fa.resume()[2], 1)
 

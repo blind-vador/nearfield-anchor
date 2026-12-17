@@ -268,56 +268,108 @@ def tirage(e, maintenant, rng=random):
 
 def _deja_suivie(f):
     try:
-        import dmr_registre
         import relais
         import stations
         if relais.relais_proche(f, PAS_HZ // 2)[0] is not None:
-            return True
-        if dmr_registre.key(f) in dmr_registre.load():
             return True
         return any(abs(s.get("freq_hz", 0) - f) <= PAS_HZ for s in stations.load().get("stations", []))
     except Exception:
         return False
 
 
-def bands(now=None):
+def visiter(freq, now=None):
+    """Une mesure reelle lance le delai, jamais la seule planification."""
+    with _Verrou() as data:
+        e = data.get(_cle(freq))
+        if e is not None:
+            e["visite"] = now or time.time()
+
+
+def bands(now=None, proprietaire=None):
     """Bandes "fm_channels" du scanner : les frequences actives a revisiter. La
     modulation n'est qu'une premiere hypothese, le banc les essaie toutes."""
     maintenant = now or time.time()
-    dues = {}
+    dues = []
     try:
         import ignores
         import interets
+        import dmr_registre
+        import dmr_filtres
+        connues = {}
+        for station in dmr_registre.targets():
+            f = station["freq_hz"]
+            etat = dmr_filtres.freq_state(f)
+            cle = _cle(f)
+            if cle not in connues or etat == "favori" or connues[cle][1] == "ignore":
+                connues[cle] = (f, etat)
         with _Verrou() as data:
+            # Aucun faux evenement de reception lors de la reprise du registre.
+            for cle, (f, etat) in connues.items():
+                if etat != "ignore":
+                    data.setdefault(cle, {"freq_hz": int(cle), "vus": 0, "premier": maintenant,
+                                          "dernier": maintenant, "natures": {}, "protocoles": {},
+                                          "modulations": {}, "heures": [0] * 24})
             tires = []
             for e in data.values():
                 _regler_visite(e, maintenant)
-                p = tirage(e, maintenant)
+                f, etat = connues.get(_cle(e["freq_hz"]), (e["freq_hz"], None))
+                if etat == "ignore" or (proprietaire and not proprietaire(f)):
+                    continue
+                p = 1.0 if etat == "favori" else tirage(e, maintenant)
                 # attente : 10 min pour une frequence qui rend a coup sur, jusqu'a 6 h
                 attente = min(VISITE_MAX_SEC, VISITE_MIN_SEC / max(p, VISITE_MIN_SEC / VISITE_MAX_SEC))
-                tires.append((p, attente, e))
+                tires.append((p, attente, e, f))
             tires.sort(key=lambda t: -t[0])
             n = 0
-            for p, attente, e in tires:
-                f = e["freq_hz"]
+            for p, attente, e, f in tires:
                 if n >= PAR_PASSE:
                     break
-                if (FM_DIFFUSION[0] <= f <= FM_DIFFUSION[1] or not _utile(e)
+                if (FM_DIFFUSION[0] <= f <= FM_DIFFUSION[1] or (not _utile(e) and _cle(f) not in connues)
                         or maintenant - e.get("visite", 0) < attente
                         or (e.get("target") and interets.disabled(e["target"]))
-                        or ignores.frequence_ignoree(f) or _deja_suivie(f)):
+                        or ignores.frequence_ignoree(f) or (_cle(f) not in connues and _deja_suivie(f))):
                     continue
-                e["visite"] = maintenant
                 mode = _majeur({m: k for m, k in (e.get("modulations") or {}).items()
                                 if m in ("am", "nfm", "usb", "lsb")}) or "nfm"
-                dues.setdefault(mode, []).append(f)
+                dues.append((mode, f))
                 n += 1
     except Exception as exc:
         print(f"[frequences] bandes non calculees : {exc!r}")
         return []
     return [{"name": f"actives_{mode}", "name_spoken": "fréquence active", "type": "fm_channels",
-             "channels": sorted(freqs), "mode": mode, "margin_db": 6.0, "span_hz": 12_500}
-            for mode, freqs in dues.items()]
+             "channels": [f], "mode": mode, "margin_db": 6.0, "span_hz": 12_500}
+            for mode, f in dues]
+
+
+def regrouper(bandes, proprietaire):
+    """Regrouper les hypotheses du meme canal avant le choix du recepteur.
+    La grille historique de 12,5 kHz ne vaut que pour les entrees du registre.
+    Ailleurs on conserve les centres distincts, meme voisins.
+    """
+    import dmr_registre
+    import dmr_filtres
+    connus = {}
+    for e in dmr_registre.targets():
+        f = e["freq_hz"]
+        etat = dmr_filtres.freq_state(f)
+        if etat != "ignore" and (_cle(f) not in connus or etat == "favori"):
+            connus[_cle(f)] = f
+    groupes = {}
+    for bande in bandes:
+        for f in bande["channels"]:
+            cle = _cle(f)
+            ident = ("registre", cle) if cle in connus else ("hz", f)
+            if ident not in groupes:
+                groupes[ident] = dict(bande, channels=[connus.get(cle, f)], stations_mesurees=[], actives_mesurees=[])
+            g = groupes[ident]
+            if bande["name"].startswith("stations_"):
+                g["stations_mesurees"].append(f)
+            if bande["name"].startswith("actives_"):
+                g["actives_mesurees"].append(f)
+    for g in groupes.values():
+        f = g["channels"][0]
+        if proprietaire(f):
+            yield g
 
 
 def resume():

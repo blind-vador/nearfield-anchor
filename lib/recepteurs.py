@@ -711,6 +711,8 @@ def ma_cle():
 def index_texte():
     """L'index de ma cle en texte ("0" par defaut, comportement d'avant)."""
     i = courant()["index"].get(ma_cle())
+    if i is None and moi():
+        raise RuntimeError(f"Cle {moi()} absente, selection implicite interdite")
     return "0" if i is None else str(i)
 
 
@@ -718,6 +720,8 @@ def d(option="-d"):
     """Arguments de selection de ma cle pour rtl_fm, rtl_power, rtl_sdr, rtl_tcp,
     rtl_433 : ["-d", "1"]. Aucune cle connue : [] (index 0, comportement d'avant)."""
     i = courant()["index"].get(ma_cle())
+    if i is None and moi():
+        raise RuntimeError(f"Cle {moi()} absente, selection implicite interdite")
     return [] if i is None else [option, str(i)]
 
 
@@ -761,6 +765,8 @@ def env_preload(env=None):
     welle-cli) : nf_rtl_index.so lui impose l'index de ma cle."""
     env = dict(os.environ if env is None else env)
     i = courant()["index"].get(ma_cle())
+    if i is None and moi():
+        raise RuntimeError(f"Cle {moi()} absente, selection implicite interdite")
     if i is None:
         return env
     shim = construire_shim()

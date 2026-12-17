@@ -1,144 +1,103 @@
-#!/usr/bin/env python3
-"""Veille DMR agnostique (2026-11-13, signale par l'utilisateur : "sur veille dmr
-tout sort en FM etroite, et quand je rejette c'est DMR qui perd en confiance").
-
-Constat : un relais DMR au repos (synchros IDLE, pas de voix) sur un canal mixte ;
-l'ancienne veille ouvrait ensuite la FM SANS arbitre, la FM "entendait" le souffle
-numerique et la prise etait rangee sous le juge DMR (-fs).
-
-Ici : _dmr_ecoute et _suivi_mixte passent par la prise unique (FM + tous les
-decodeurs, l'arbitre donne la parole) et la prise porte le juge qui a vraiment
-parle. Les fonctions sont extraites du source et jouees avec des doublures (pas de
-dongle). Lancer : python3 tests/test_veille_dmr.py
-"""
+"""Revisites, arbitrage et rangs USB sans materiel."""
 import ast
 import os
-import types
+import sys
+import time
 import unittest
+from unittest.mock import Mock, patch
+from pathlib import Path
 
-RACINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC = os.path.join(RACINE, "watchers", "radio_watch.py")
-NOMS = ("_reception_a_presenter", "_suivi_mixte", "_dmr_ecoute")
+RACINE = str(Path(__file__).resolve().parents[1])
+sys.path[:0] = [os.path.join(RACINE, d) for d in ("config", "lib", "bridge", "watchers")]
+import prise_unique
+import attention
 
-
-def _charger(espace):
-    with open(SRC, encoding="utf-8") as f:
-        source = f.read()
-    for noeud in ast.parse(source).body:
-        if isinstance(noeud, ast.FunctionDef) and noeud.name in NOMS:
-            exec(compile(ast.get_source_segment(source, noeud), SRC, "exec"), espace)
-    espace["_suivi_mixte"].juges = []
-    return espace
+src = Path(RACINE, "watchers/radio_watch.py").read_text(encoding="utf8")
+fonctions = {n.name: n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef)}
 
 
-class Session:
-    def __init__(self, *a, **k):
-        self.jetee = self.gardee = False
-
-    def discard(self):
-        self.jetee = True
-
-    def finalize(self):
-        self.gardee = True
-        return "/nas/veille_DMR.mp3"
+def charger(nom, **env):
+    env.update(os=os, prise_unique=prise_unique)
+    exec(compile(ast.Module(body=[fonctions[nom]], type_ignores=[]), "radio_watch.py", "exec"), env)
+    return env[nom]
 
 
 class Veille(unittest.TestCase):
-    def monter(self, tours, canal=None):
-        """tours : rendus successifs de _ecoute_prise, (protocole, fm, juge, clair, muet)."""
-        self.captures, self.rendus, self.sessions, self.prises = [], [], [], []
-        tours = list(tours)
-        tdvd = types.SimpleNamespace(last_muted=False, last_had_audio=False, juge_entendu=None, last_dmr={})
+    def test_plan_unique(self):
+        self.assertNotIn("dmr", attention.DATA_WINDOWS)
+        self.assertNotIn("_suivi_mixte", fonctions)
+        self.assertNotIn("_dmr_window", fonctions)
 
-        def ecoute_prise(prise, freq, label, target, prelisten_max=None):
-            self.prises.append((freq, target, prelisten_max))
-            protocole, fm, juge, clair, muet = tours.pop(0) if tours else (None, False, None, False, False)
-            tdvd.juge_entendu, tdvd.last_had_audio, tdvd.last_muted = juge, clair, muet
-            return protocole, fm
+    def test_retard_avant_bonus(self):
+        etat = {"a": {"last_visit": 3}, "b": {"last_visit": 1}, "c": {"last_visit": 2}}
+        with patch.object(attention, "_load", return_value=etat), patch.object(
+                attention, "air_context", return_value={}), patch.object(
+                attention, "_disabled", return_value=False), patch.object(
+                attention, "pressure", side_effect=lambda n, *a: (9 if n == "a" else 0, 0, 0)):
+            plan = attention.plan_cycle([], [{"name": n} for n in etat])
+        self.assertEqual([o[2] for o in plan if o[0] == "sweep"], ["b", "c"])
+        self.assertEqual(plan[0][0], "sweep")
 
-        def session(*a, **k):
-            s = Session()
-            self.sessions.append(s)
-            return s
-        ns = types.SimpleNamespace
-        espace = {
-            "dire": lambda cle, **k: "veille DMR",
-            "audio_lock": ns(acquire=lambda *a: ns(silent=False), release=lambda l: None),
-            "radio_log": ns(RadioLogSession=session),
-            "sound_player": ns(set_recording_session=lambda s: None),
-            "prise_unique": ns(active=lambda: True),
-            "_ouvrir_prise": lambda f: object(),
-            "_ecoute_prise": ecoute_prise,
-            "try_digital_voice_decode": tdvd,
-            "_canal_mixte": lambda f: canal,
-            "ceremonie": ns(fermer=lambda *a, **k: None),
-            "noise_signatures": ns(record_capture=lambda *a: self.captures.append(a), capture_ended=lambda: None,
-                                   capture_started=lambda *a: None),
-            "_last_stream_fingerprint": "empreinte FM",
-            "_deposer_rendus": lambda *a: self.rendus.append(a),
-            "journal_notice": lambda: None,
-            "stream_until_quiet": lambda *a, **k: self.fail("FM sans arbitre"),
-            "MIXTE_TOURS": 12, "MIXTE_SONDE_SEC": 4, "MIXTE_VIDES": 2,
-        }
-        return _charger(espace)
+    def test_ancien_verrou(self):
+        candidat = Mock(return_value=True)
+        verrou = charger("_scan_locked", _handle_candidate=candidat)
+        self.assertTrue(verrou({"source": "dmr", "freq_hz": 467237408}))
+        candidat.assert_called_once_with(467237408, "nfm", "fréquence active", "actives_nfm")
 
-    def test_relais_au_repos_rien_garde(self):
-        """Synchros DMR valides sans voix (IDLE) : appris, rien au journal."""
-        f = self.monter([("DMR", False, "-fs", False, False)])
-        self.assertTrue(f["_dmr_ecoute"](467_240_800))
-        self.assertEqual(self.captures, [])
-        self.assertTrue(self.sessions[0].jetee)
+    def test_rangs(self):
+        libre = charger("_rang_libre")
+        self.assertEqual(libre({"B": 1}), 0)
+        self.assertEqual(libre({"A": 0, "C": 2}), 1)
 
-    def test_relais_au_repos_canal_mixte_pas_de_fm(self):
-        """Le cas signale : canal mixte, relais DMR au repos. L'arbitre empeche la
-        FM de s'ouvrir (fm False) : plus de "veille DMR, FM etroite"."""
-        canal = {"fm": 467_237_500, "dmr": 467_240_800}
-        f = self.monter([("DMR", False, "-fs", False, False)], canal=canal)
-        f["_dmr_ecoute"](467_240_800)
-        self.assertEqual(self.captures, [])
-        self.assertEqual(len(self.prises), 1, "pas de suite de conversation sans rien d'entendu")
+    def test_prise_deuxieme_cle(self):
+        with patch("recepteurs.d", return_value=["-d", "1"]):
+            self.assertEqual(prise_unique.commande(446000000)[:3], ["rtl_fm", "-d", "1"])
 
-    def test_vraie_fm_rangee_sous_la_fm(self):
-        """Voix FM sur une frequence DMR connue : gardee, juge nfm, empreinte FM.
-        Un rejet baissera la FM, pas le DMR."""
-        f = self.monter([(None, True, "nfm", False, False)])
-        self.assertTrue(f["_dmr_ecoute"](467_240_800))
-        (_, freq, mode, label, target, path, empreinte, meta), = self.captures
-        self.assertEqual((meta["juge"], meta["protocole"], meta["numerique"]), ("nfm", "FM", False))
-        self.assertEqual(empreinte, "empreinte FM")
-        self.assertEqual(self.rendus[0][3], "nfm")
+    def test_banc_local(self):
+        import banc_local
+        res = {"flux_wav": "flux.wav", "_tmp": "/tmp"}
+        verdict = dict(propres=42, total=46, protocole="DMR", chiffre=False, propose=False)
+        with patch("juges_radio.juger", return_value=(verdict, None)):
+            banc_local.verifier_numerique(res)
+        self.assertTrue(res["digital_actif"])
+        self.assertFalse(prise_unique.analogique_admis("nfm", ["nfm"], res))
+        self.assertNotIn("rendus", res)
 
-    def test_voix_dmr_rangee_sous_dmr(self):
-        f = self.monter([("DMR", False, "-fs", True, False)])
-        f["_dmr_ecoute"](467_240_800)
-        meta = self.captures[0][-1]
-        self.assertEqual((meta["juge"], meta["protocole"], meta["numerique"]), ("-fs", "DMR", True))
+    def test_pref_bloquee(self):
+        a = prise_unique.Arbitre()
+        a.pref, a.pref_jusqua = "-fs", time.time() + 8
+        a.bloques.add("-fs")
+        self.assertFalse(a.prioritaire("-fa"))
+        self.assertFalse(a.prendre("-fs"))
+        self.assertTrue(a.prendre("-fa", "DMR"))
+        self.assertFalse(a.prendre("analogique"))
 
-    def test_tous_les_decodeurs_ecoutent(self):
-        """Agnostique : la prise unique (tous les decodeurs + FM), pas -fs seul, et
-        pendant toute la fenetre de la veille."""
-        f = self.monter([("NXDN", False, "-fi", True, False)])
-        f["_dmr_ecoute"](446_100_000, dwell_sec=20)
-        self.assertEqual(self.prises[0], (446_100_000, "dmr", 20))
-        self.assertEqual(self.captures[0][-1]["juge"], "-fi")
+    def test_blu(self):
+        admis = prise_unique.analogique_admis
+        for cote in ("usb", "lsb"):
+            self.assertTrue(admis(cote, [cote], {}))
+            self.assertFalse(admis(cote, [], {}))
+            self.assertFalse(admis(cote, ["nfm"], {}))
+            self.assertFalse(admis(cote, [cote], {"_prouve": "DMR"}))
 
-    def test_canal_mixte_conversation(self):
-        """DMR puis reponse FM sur un canal mixte : une entree, les deux juges."""
-        canal = {"fm": 467_237_500, "dmr": 467_240_800}
-        f = self.monter([("DMR", False, "-fs", True, False),     # veille : voix DMR
-                         (None, True, "nfm", False, False),       # suite : reponse FM
-                         (None, False, None, False, False),
-                         (None, False, None, False, False)], canal=canal)
-        f["_dmr_ecoute"](467_240_800)
-        meta = self.captures[0][-1]
-        self.assertEqual(meta["juges"], ["-fs", "nfm"])
-        self.assertEqual(meta["protocole"], "DMR et FM")
-        self.assertEqual(len(self.prises), 4)   # 1 + suite jusqu'a deux tours vides
-
-    def test_chiffre_rien_garde(self):
-        f = self.monter([("DMR", False, "-fs", True, True)])
-        self.assertTrue(f["_dmr_ecoute"](467_240_800))
-        self.assertEqual(self.captures, [])
+    def test_banc_et_relais_au_repos(self):
+        banc = Mock(return_value=True)
+        voix = Mock(return_value=None)
+        presenter = charger("_presenter_distant", _presenter_banc=banc,
+            _completer_juges_sync=Mock(), _protocole_prouve=lambda r: r.get("preuve"),
+            _numerique_sans_voix=Mock(), _garder_flux=Mock(), _noter_active=Mock(),
+            _presenter_voix_numeriques=voix)
+        for k in ("digital_actif", "numerique_confirme", "chiffre", "preuve"):
+            session = Mock()
+            res = {"banc": {"nfm": "x"}, k: True, "rendus": [{"mode": "-fs"}]}
+            self.assertEqual(presenter(446000000,"nfm","test",None,0,session,res),"appris")
+            session.discard.assert_called_once()
+            banc.assert_not_called()
+        self.assertTrue(presenter(446000000,"nfm","test",None,0,Mock(),{"banc":{"nfm":"x"}}))
+        banc.assert_called_once()
+        voix.return_value = True
+        self.assertTrue(presenter(446000000,"nfm","test",None,0,Mock(),res))
+        banc.assert_called_once()
 
 
 class ImportsConsole(unittest.TestCase):

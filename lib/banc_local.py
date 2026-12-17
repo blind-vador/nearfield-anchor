@@ -69,3 +69,23 @@ def ecouter(freq_hz, gain, sonde_sec, max_sec):
             "banc_preuve": {"modulations": mods, "raison": raison, "mesures": mesures, "tranches": tranches,
                             "emission": banc.emission},
             "duree": round(time.time() - debut, 1), "_tmp": tmp}
+
+
+def verifier_numerique(res):
+    """Tester le discriminateur de la meme capture avant toute ouverture FM locale."""
+    import juges_radio
+    import numerique_vus
+    flux = res.get("flux_wav")
+    if not flux:
+        return
+    verdict, voix = juges_radio.juger("-fa", flux, voix=os.path.join(res["_tmp"], "auto.wav"),
+                                      timeout=12)
+    propres, total = verdict["propres"], verdict["total"]
+    confirme = numerique_vus.prouve(propres, total) or verdict["propose"]
+    res.update(preuve=verdict, numerique_confirme=confirme, protocole=verdict["protocole"],
+               chiffre=bool(confirme and verdict["chiffre"]),
+               digital_actif=confirme or (total >= 15 and total >= 1.3 * max(1, juges_radio.duree_wav(flux))),
+               sync_hits=total)
+    if verdict["propose"] and voix:
+        res["rendus"] = [dict(mode="-fa", protocole=verdict["protocole"], confirme=True,
+                               hits=total, chiffre=False, voix=True, wav=voix)]

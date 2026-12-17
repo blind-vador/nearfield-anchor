@@ -422,11 +422,19 @@ def bands(now=None):
             wait = max(MIN_REVISIT_SEC, min(MAX_REVISIT_SEC,
                                             MAX_REVISIT_SEC / (1 + 2 * interest(s, now)) / weight))
             if habit_now or now - s.get("visite", 0) >= wait:
-                s["visite"] = now
                 due.setdefault(s["mode"], []).append(s["freq_hz"])
     return [{"name": f"stations_{mode}", "name_spoken": "station probable", "type": "fm_channels",
              "channels": sorted(freqs), "mode": mode, "margin_db": 6.0, "span_hz": WIDTH_HZ.get(mode, 12_500)}
             for mode, freqs in due.items()]
+
+
+def noter_mesure(frequences):
+    """Mettre a jour ensemble les hypotheses testees par une seule mesure."""
+    with _Locked() as data:
+        now = time.time()
+        for station in data["stations"]:
+            if station["freq_hz"] in frequences:
+                station["visite"] = now
 
 
 def spoken_list():

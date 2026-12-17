@@ -776,7 +776,7 @@ def _groupes_canaux(freqs, ecart_hz=GROUPE_CANAUX_ECART_HZ):
     return groupes
 
 
-def check_channels_relative(freqs, span_hz=25_000, margin_db=None):
+def check_channels_relative(freqs, span_hz=25_000, margin_db=None, mesure=None):
     """Lit la puissance de canaux fixes avec rtl_power, calcule le plancher de
     bruit local, et retourne la liste des (freq, db) qui depassent plancher +
     marge, triee par force decroissante.
@@ -799,7 +799,7 @@ def check_channels_relative(freqs, span_hz=25_000, margin_db=None):
         try:
             fd, tmp_path = tempfile.mkstemp(suffix=".csv")
             os.close(fd)
-            if seul:   # comme avant : la plage exacte des canaux
+            if seul and mesure is None:   # comme avant : la plage exacte des canaux
                 low = int(min(groupe) - span_hz)
                 high = int(max(groupe) + span_hz)
             else:      # assez de bruit voisin pour un plancher de groupe
@@ -824,6 +824,8 @@ def check_channels_relative(freqs, span_hz=25_000, margin_db=None):
             threshold = noise_floor + margin_db
             for target in groupe:
                 nearest_db = min(bins, key=lambda b: abs(b[0] - target))[1] if bins else None
+                if nearest_db is not None and mesure:
+                    mesure(target)
                 if nearest_db is not None and nearest_db > threshold:
                     candidates.append((target, nearest_db))
         except Exception:
@@ -1087,212 +1089,6 @@ def _dmr_learn(stats):
         print(f"[radio_watch] registre DMR : {exc!r}")
 
 
-# Veille DMR (2026-10-07) : fenetre du cycle qui retourne ecouter les
-# frequences DMR deja captees (registre), les plus prometteuses d'abord
-# (recence, heure habituelle d'activite, relais), en DMR seul (-fs : pas de
-# fausses synchros M17 de l'auto-detection). Un relais n'emet que pendant
-# les appels : on reste a l'ecoute toute la fenetre.
-_dmr_turn = [0]
-DMR_TOP = 4
-
-
-def _dmr_window(dwell_sec=20, freq_hz=None):
-    import dmr_registre
-    # Toutes les frequences DMR connues sont revisitees a tour de role (pas
-    # seulement les mieux notees) : on veut capter TOUT ce qui est ouvert
-    # (2026-10-08). Les plus prometteuses passent plus souvent (DMR_TOP en
-    # tete, puis le reste en rotation).
-    if freq_hz is not None:
-        return _dmr_ecoute(freq_hz, dwell_sec)
-    known = [e for e in dmr_registre.targets() if dmr_filtres.freq_state(e["freq_hz"]) != "ignore"
-             and not ignores.frequence_ignoree(e["freq_hz"])]
-    if not known:
-        return False
-    # Ciblage (exploration dmr) : frequences favorites d'abord.
-    known.sort(key=lambda e: dmr_filtres.freq_state(e["freq_hz"]) != "favori")
-    head = known[:DMR_TOP]
-    target = (head + known)[_dmr_turn[0] % (len(head) + len(known))]
-    _dmr_turn[0] += 1
-    freq = target["freq_hz"]
-    print(f"[radio_watch] veille DMR : {freq / 1e6:.4f} MHz ({len(known)} frequence(s) suivie(s))")
-    return _dmr_ecoute(freq, dwell_sec)
-
-
-# Canaux mixtes (2026-10-24, signale par l'utilisateur : "l'interlocuteur
-# semblait repondre a une parole qu'on n'entendait pas") : un meme relais porte
-# du DMR et de la FM analogique (467,2375 MHz : postes FM a tonalite 199,5 Hz
-# et postes DMR). La veille DMR n'entendait que le cote numerique, le balayage
-# FM que l'autre, en deux entrees separees du journal. Sur un canal mixte,
-# l'ecoute alterne : la parole numerique finie, on passe aussitot en FM sur le
-# meme canal, puis de nouveau en DMR, tant que quelqu'un parle ; le tout dans la
-# meme entree du journal. Un canal devient mixte des qu'une voix FM est captee
-# a moins de MIXTE_ECART_HZ d'une frequence DMR du registre.
-MIXTES_PATH = chemins.base("canaux_mixtes.json")
-MIXTE_ECART_HZ = 7000
-MIXTE_TOURS = 12
-MIXTE_SONDE_SEC = 4
-MIXTE_VIDES = 2          # tours de suite sans rien entendre : fin de la conversation
-
-
-def _mixtes():
-    try:
-        with open(MIXTES_PATH, encoding="utf-8") as f:
-            return json.load(f).get("canaux", [])
-    except (OSError, ValueError):
-        return []
-
-
-def _canal_mixte(freq_hz):
-    """{"fm": hz, "dmr": hz} du canal mixte de cette frequence, ou None."""
-    for canal in _mixtes():
-        if abs(canal["fm"] - freq_hz) <= MIXTE_ECART_HZ or abs(canal["dmr"] - freq_hz) <= MIXTE_ECART_HZ:
-            return canal
-    return None
-
-
-def _noter_mixte(freq_fm):
-    """Voix FM captee : canal mixte si une frequence DMR connue est tout pres."""
-    if _canal_mixte(freq_fm):
-        return
-    try:
-        import dmr_registre
-        dmr = next((e["freq_hz"] for e in dmr_registre.targets()
-                    if abs(e["freq_hz"] - freq_fm) <= MIXTE_ECART_HZ), None)
-    except Exception as exc:
-        print(f"[radio_watch] canal mixte : {exc!r}")
-        return
-    if dmr is None:
-        return
-    canaux = _mixtes() + [{"fm": int(freq_fm), "dmr": int(dmr)}]
-    tmp = MIXTES_PATH + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"canaux": canaux}, f)
-    os.replace(tmp, MIXTES_PATH)
-    print(f"[radio_watch] canal mixte : FM {freq_fm / 1e6:.4f} et DMR {dmr / 1e6:.4f} MHz")
-
-
-def _suivi_mixte(canal, label, target=None, numerique_d_abord=False):
-    """Suite de la conversation sur un canal mixte, dans la session du journal en
-    cours, tant que quelqu'un parle. Rend True si quelque chose a ete entendu ;
-    _suivi_mixte.juges : les juges qui ont vraiment parle.
-
-    Prise unique (2026-11-13) : a chaque tour, FM et tous les decodeurs ecoutent
-    le meme flux en meme temps et l'arbitre donne la parole. L'ancienne
-    alternance ouvrait la FM sans arbitre juste apres le DMR : un relais DMR au
-    repos (synchros IDLE) passait pour de la voix FM, enregistree "veille DMR,
-    FM etroite" sous le juge DMR."""
-    _suivi_mixte.juges = []
-    entendu, vides, numerique = False, 0, numerique_d_abord
-    freq = canal["dmr"]
-    for _ in range(MIXTE_TOURS):
-        prise = _ouvrir_prise(freq) if prise_unique.active() else None
-        if prise is not None:
-            try_digital_voice_decode.last_muted = False
-            try_digital_voice_decode.last_had_audio = False
-            protocol, fm = _ecoute_prise(prise, freq, label, target, prelisten_max=MIXTE_SONDE_SEC)
-            num = (bool(protocol) and protocol != "données"
-                   and _reception_a_presenter(protocol, try_digital_voice_decode.last_muted,
-                                              try_digital_voice_decode.last_had_audio))
-            ok = num or bool(fm)
-            juge = try_digital_voice_decode.juge_entendu if ok else None
-            quoi = protocol if num else ("FM" if fm else "rien")
-        else:   # interrupteur de la prise unique coupe : l'ancienne alternance
-            if numerique:
-                ok = try_digital_voice_decode(canal["dmr"], "-fs", label, probe_sec=MIXTE_SONDE_SEC, target="dmr")
-                ok = bool(ok) and not try_digital_voice_decode.last_muted
-                juge = "-fs" if ok else None
-            else:
-                ok = stream_until_quiet(canal["fm"], "nfm", label, target=target)
-                juge = "nfm" if ok else None
-            quoi = ("DMR" if numerique else "FM") if ok else "rien"
-            numerique = not numerique
-        print(f"[radio_watch] canal mixte : {quoi}")
-        if juge and juge not in _suivi_mixte.juges:
-            _suivi_mixte.juges.append(juge)
-        entendu = entendu or ok
-        vides = 0 if ok else vides + 1
-        if vides >= MIXTE_VIDES:
-            break
-    return entendu
-
-
-_suivi_mixte.juges = []
-
-
-def _dmr_ecoute(freq, dwell_sec=20):
-    """Une ecoute sur une frequence ou du DMR a deja ete capte : veille DMR, ou
-    verrouillage dessus (2026-10-22 : le verrouillage reecoutait un appel DMR
-    comme de la FM).
-
-    Agnostique (2026-11-13) : la frequence est connue pour du DMR, mais on ne
-    presume pas qu'elle n'emet que ca. Prise unique : FM et tous les decodeurs en
-    meme temps pendant dwell_sec, l'arbitre donne la parole (la FM ne s'ouvre
-    pas sur un signal numerique valide, relais au repos compris). La prise est
-    rangee sous le juge qui a vraiment parle : un rejet ne fait plus baisser le
-    DMR quand c'etait la FM qu'on entendait."""
-    label = dire("dmr.libelle_veille")
-    # Meme habillage qu'une capture du balayage (_handle_candidate) : verrou
-    # audio, session du journal radio, son de fin, empreinte de la capture.
-    lock = audio_lock.acquire()
-    log_session = radio_log.RadioLogSession(label, exiger_contenu=True)
-    sound_player.set_recording_session(log_session)
-    saved = False
-    try:
-        # L'ecoute en cours des le depart (2026-11-23) : avant, seule une voix
-        # DMR validee la declarait ; ouverte en FM, la veille DMR n'existait
-        # pas pour "parasite", qui frappait alors la capture precedente.
-        noise_signatures.capture_started("dmr", freq, "dmr", label, "dmr")
-        try_digital_voice_decode.last_muted = False
-        try_digital_voice_decode.last_had_audio = False
-        try_digital_voice_decode.juge_entendu = None
-        prise = _ouvrir_prise(freq) if prise_unique.active() else None
-        if prise is not None:
-            protocol, fm = _ecoute_prise(prise, freq, label, "dmr", prelisten_max=dwell_sec)
-            if protocol == "données":   # deja dites et archivees, rien a ouvrir
-                protocol = None
-            juges = [try_digital_voice_decode.juge_entendu] if (protocol or fm) else []
-        else:   # interrupteur coupe : DMR seul, comme avant
-            protocol = try_digital_voice_decode(freq, "-fs", label, probe_sec=dwell_sec, target="dmr")
-            fm = False
-            juges = ["-fs"] if protocol else []
-        had_num = try_digital_voice_decode.last_had_audio   # clair capte cote numerique
-        muet_num = try_digital_voice_decode.last_muted
-        num = bool(protocol) and _reception_a_presenter(protocol, muet_num, had_num)
-        canal = _canal_mixte(freq)
-        if canal and (num or fm):   # canal mixte : la suite de la conversation, d'un cote ou de l'autre
-            if _suivi_mixte(canal, label, numerique_d_abord=not num):
-                fm = fm or "nfm" in _suivi_mixte.juges
-                num = num or any(j != "nfm" for j in _suivi_mixte.juges)
-                juges += [j for j in _suivi_mixte.juges if j not in juges]
-        if not num and not fm:
-            # rien, chiffre, ou synchro validee sans clair (relais au repos) :
-            # appris, rien a presenter ni a garder (fantome 2026-10-28)
-            log_session.discard()
-            return bool(protocol)
-        juges = [j for j in juges if j]
-        juge = juges[0] if juges else ("nfm" if fm and not num else None)
-        if num and fm:
-            protocole = f"{protocol or 'DMR'} et FM"
-        else:
-            protocole = protocol if num else "FM"
-        ceremonie.fermer(freq, label="radio_watch")
-        path = log_session.finalize()
-        noise_signatures.record_capture("dmr", freq, "nfm", label, "dmr", path,
-                                        None if num else _last_stream_fingerprint,
-                                        {"numerique": bool(num), "veille_dmr": True, "juge": juge,
-                                         "juges": juges, "protocole": protocole,
-                                         "dmr": getattr(try_digital_voice_decode, "last_dmr", {}) if num else {}})
-        _deposer_rendus(path, freq, label, juge)
-        saved = True
-        return True
-    finally:
-        noise_signatures.capture_ended()
-        sound_player.set_recording_session(None)
-        audio_lock.release(lock)
-        if saved and lock.silent:
-            journal_notice()
-
-
 # Recherche DMR (touche R de l'exploration dmr, 2026-10-17) : balayage des
 # bandes professionnelles, puis courte sonde dsd-fme muette sur chaque pic
 # inconnu ; ce qui accroche en DMR entre au registre (et dans l'exploration).
@@ -1319,7 +1115,7 @@ DMR_SEARCH_PROBE_SEC = 4.0
 def _dmr_probe(freq_hz, seconds=DMR_SEARCH_PROBE_SEC):
     """dsd-fme en DMR seul, sans son : rend True si le DMR s'est confirme."""
     stats = decodeurs.new_stats(freq_hz)
-    proc = subprocess.Popen(["dsd-fme", "-fs", "-i", f"rtl:0:{int(freq_hz)}:0:0:12:0:2", "-o", "null"],
+    proc = subprocess.Popen(["dsd-fme", "-fs", "-i", f"rtl:{recepteurs.index_texte()}:{int(freq_hz)}:0:0:12:0:2", "-o", "null"],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     watcher = threading.Thread(target=_dsdfme_stdout_watcher, args=(proc, stats), daemon=True)
     watcher.start()
@@ -1500,7 +1296,7 @@ def try_digital_voice_decode(freq_hz, mode_flag="-fa", band_label="", probe_sec=
             os.makedirs(BRUT_DIR, exist_ok=True)
             brut = os.path.join(BRUT_DIR, f"{int(freq_hz)}_{mode_flag.lstrip('-')}_{time.strftime('%Y%m%d_%H%M%S')}.wav")
             proc = subprocess.Popen(
-                ["dsd-fme", mode_flag, "-i", f"rtl:0:{int(freq_hz)}:0:0:12:0:2",
+                ["dsd-fme", mode_flag, "-i", f"rtl:{recepteurs.index_texte()}:{int(freq_hz)}:0:0:12:0:2",
                  "-o", f"udp:{DSD_FME_UDP_HOST}:{port}", "-6", brut],
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             )
@@ -2251,16 +2047,8 @@ def stream_until_quiet(freq_hz, mode, band_label, sample_rate=22050, target=None
     # il passe devant") et n'a pas encore parle (2026-11-23) : sa priorite ne
     # bloquait que les autres decodeurs numeriques, jamais la voix FM.
     if arbitre is not None:
-        # Canal ou du DMR est connu (veille DMR, canal mixte) : la FM laisse d'abord
-        # aux decodeurs le temps de se synchroniser (2026-12-01, signale par
-        # l'utilisateur : sur la meme prise, la FM s'ouvrait sur les rafales DMR pas
-        # encore decodees -- souffle et bruit de transmission -- puis le DMR en clair
-        # reprenait, et ainsi de suite).
-        dmr_connu = target == "dmr" or _canal_mixte(freq_hz) is not None
-        if dmr_connu:
-            arbitre.attendre_numerique(ATTENTE_DMR_CONNU_SEC)
-        elif arbitre.numerique_en_vue() or arbitre.pref_attendu():
-            arbitre.attendre_numerique(ATTENTE_NUMERIQUE_SEC)
+        # Une seule regle pour toutes les prises, quelle que soit leur origine.
+        arbitre.attendre_numerique(ATTENTE_NUMERIQUE_SEC)
         # Signal CONFIRME numerique (synchros validees sur un mode) : ce n'est
         # pas de la voix FM, meme si aucune voix n'a ete decodee -- relais DMR
         # au repos ("IDLE"), donnees, appel prive/chiffre. Sans ca, la
@@ -2270,11 +2058,8 @@ def stream_until_quiet(freq_hz, mode, band_label, sample_rate=22050, target=None
         # signale le 2026-10-26). DMR et FM d'un canal mixte ne sont jamais
         # emis au meme instant : une vraie voix FM (aucune synchro numerique a
         # cet instant) continue donc de s'ouvrir normalement.
-        numerique = (arbitre.numerique_gagne()
-                     or any(_dsdfme_validated(s) for s in arbitre.stats.values())
-                     # Canal DMR connu : des synchros propres suffisent. DMR et FM n'y sont
-                     # jamais emis au meme instant ; ce que la FM entend alors est le DMR.
-                     or (dmr_connu and arbitre.numerique_en_vue()))
+        numerique = arbitre.numerique_gagne() or any(
+            _dsdfme_validated(st) for st in list(arbitre.stats.values()))
         if numerique or not arbitre.prendre("analogique"):
             if arbitre.numerique_gagne():
                 print(f"[radio_watch] {mhz:.4f} MHz : voix numerique ({arbitre.protocole}), la FM ne s'ouvre pas")
@@ -2546,8 +2331,8 @@ def stream_until_quiet(freq_hz, mode, band_label, sample_rate=22050, target=None
 
 MESSAGES_DITS_MAX = 3
 PRELISTEN_MAX_SEC = 6.0   # pre-ecoute silencieuse au plus ; voix reconnue = ouverture aussitot
-ATTENTE_DMR_CONNU_SEC = 3.0   # canal DMR connu : temps laisse aux decodeurs avant que la FM s'ouvre
-ATTENTE_NUMERIQUE_SEC = 2.0  # prise unique : synchros vues, la voix FM attend que le numerique se confirme
+
+ATTENTE_NUMERIQUE_SEC = 3.0  # prise unique : synchros vues, la voix FM attend que le numerique se confirme
 
 
 def _prelisten(audio_queue, prebuffer, sample_rate, target, freq_hz, mode, multimon, multimon_queue,
@@ -2642,7 +2427,7 @@ def _prelisten(audio_queue, prebuffer, sample_rate, target, freq_hz, mode, multi
                           f"syllabique {mesure:.2f} (< {preuve_voix.SEUIL}) : pas de la parole, on n'ouvre pas")
                 if verdict is False and (len(filtered_all) - debut_voix) * ANALYSIS_WINDOW_MS >= preuve_voix.DUREE_REFUS_SEC * 1000:
                     break   # assez de son pour trancher : pas de la parole
-            if any(_is_meaningful_decoded_message(m, _min_chars(freq_hz, target)) for m in decoded):
+            if mode != "nfm" and any(_is_meaningful_decoded_message(m, _min_chars(freq_hz, target)) for m in decoded):
                 return True, decoded, b"".join(filtered_all)
     finally:
         _rnnoise_destroy(rnnoise_state)
@@ -2777,6 +2562,7 @@ def _guarded(name, scan):
 # niveaux (commande "antennes"). Une seule cle : un seul cycle, comme avant.
 SUPERVISION_SEC = 3
 RELANCE_SEC = 10            # un cycle tombe : relance apres ce delai
+_rangs = {}  # rang reserve pendant toute la vie du processus
 _cycles = {}                # ident -> Popen
 _supervision = {"mesure": None, "ecrits": set(), "relances": {}}
 
@@ -2799,6 +2585,7 @@ def _publier_cibles():
 
 def _arreter_cycle(ident):
     proc = _cycles.pop(ident, None)
+    _rangs.pop(ident, None)
     if proc is not None and proc.poll() is None:
         proc.terminate()
         try:
@@ -2809,9 +2596,15 @@ def _arreter_cycle(ident):
         print(f"[radio_watch] cycle de la cle {ident} arrete", flush=True)
 
 
-def _lancer_cycle(ident, rang):
+def _rang_libre(rangs):
+    return next(i for i in range(len(rangs) + 1) if i not in rangs.values())
+
+
+def _lancer_cycle(ident):
+    rang = _rang_libre(_rangs)
     env = dict(os.environ, NF_CLE=ident, NF_RANG=str(rang))
     _cycles[ident] = subprocess.Popen([sys.executable, "-u", os.path.abspath(__file__)], env=env)
+    _rangs[ident] = rang
     print(f"[radio_watch] cycle de la cle {ident} lance (rang {rang})", flush=True)
 
 
@@ -2879,16 +2672,16 @@ def _superviser_une_fois(liste):
     for ident in list(_cycles):
         if ident not in voulues:
             _arreter_cycle(ident)
-    for rang, ident in enumerate(voulues):
+    for ident in voulues:
         proc = _cycles.get(ident)
         if proc is not None and proc.poll() is None:
             continue
         if proc is not None:
             print(f"[radio_watch] cycle de la cle {ident} tombe (code {proc.returncode})", flush=True)
-            _cycles.pop(ident, None)
+            _arreter_cycle(ident)
             _supervision["relances"][ident] = time.time() + RELANCE_SEC
         if time.time() >= _supervision["relances"].get(ident, 0):
-            _lancer_cycle(ident, rang)
+            _lancer_cycle(ident)
 
 
 def superviser():
@@ -3329,7 +3122,6 @@ DATA_SCANNERS = {name: _guarded(name, scan) for name, scan in {
     "acars": acars_watch.scan_window,
     "vdl2": vdl2_watch.scan_window,
     "aprs": aprs_watch.scan_window,
-    "dmr": _dmr_window,
     "capteurs": capteurs_watch.scan_window,
     "pagers": pagers_watch.scan_window,
     "adsb": adsb_local_watch.scan_window,
@@ -3786,16 +3578,7 @@ BANC_DOMINANCE = 1.5   # sans preuve de modulation : la meilleure sortie doit do
 
 
 def _choisir_banc(res, target, freq, mode=None):
-    """Ce qu'on ouvre, et les demodulations gardees au journal.
-
-    La signature IQ ne retire plus personne. Elle propose seulement un ordre.
-    Tant que la frequence n'a pas trois confirmations recentes, chaque
-    demodulation du banc part au journal (les fleches, V et C apprennent).
-    Quand un demodulateur est assez confirme et qu'il confirme cette prise, on le
-    presente, les autres restent derriere J (2026-11-05 : ils disparaissaient, un
-    locuteur nouveau dans une autre modulation n'avait plus de rendu). S'il ne
-    confirme pas, son rendu reste aussi, parmi les autres.
-    """
+    """La preuve IQ et le filtre de confiance precedent toute preference historique."""
     banc = res.get("banc") or {}
     preuve = (res.get("banc_preuve") or {}).get("modulations") or []
     raison = (res.get("banc_preuve") or {}).get("raison")
@@ -3853,20 +3636,10 @@ def _choisir_banc(res, target, freq, mode=None):
         return {"juge": nom_mode, "pcm": propre, "taux": taux, "canaux": 1,
                 "voix": True, "detail": detail}
 
-    if sur:
-        garde = juger(sur)
-        if garde and garde.get("voix"):
-            detail = garde["detail"]
-            detail["preuve_modulation"] = raison or "demodulateur confirme sur cette frequence"
-            print(f"[radio_watch] banc {freq / 1e6:.4f} MHz : {sur} confirme, presente d'abord")
-            return sur, garde["pcm"], garde["taux"], detail, [{"juge": m, "wav": c} for m, c in banc.items()
-                                                              if m != sur and c]
-        print(f"[radio_watch] banc {freq / 1e6:.4f} MHz : {sur} ne confirme pas cette prise, "
-              f"on continue avec les autres demodulateurs")
-
-    trouves = {sur: garde} if sur and garde else {}
+    trouves = {}
     for nom_mode in banc:
-        if sur and nom_mode == sur:
+        if not prise_unique.analogique_admis(nom_mode, preuve, res):
+            trouves[nom_mode] = {"juge": nom_mode, "wav": banc[nom_mode], "voix": False}
             continue
         garde = juger(nom_mode)
         if garde:
@@ -3890,8 +3663,8 @@ def _choisir_banc(res, target, freq, mode=None):
 
     def place(nom_mode):
         souvenir = propositions.rang(freq, nom_mode) if propositions is not None else 0.5
-        return (0 if mode and nom_mode == mode else 1,
-                0 if preuve and nom_mode in preuve else 1,
+        return (0 if preuve and nom_mode in preuve else 1,
+                0 if nom_mode == sur else 1,
                 -souvenir,
                 -voix[nom_mode]["detail"].get("part", 0))
 
@@ -4056,6 +3829,7 @@ def _banc_seul(freq, mode, band_label, target, level_db, log_session, gain):
             print(f"[radio_watch] banc du Pi {freq / 1e6:.4f} MHz : {res.get('erreur')}")
             return None
         try:
+            banc_local.verifier_numerique(res)
             return _presenter_distant(freq, mode, band_label, target, level_db, log_session, res)
         except Exception as exc:
             print(f"[radio_watch] presentation du banc du Pi : {exc!r}")
@@ -4114,8 +3888,8 @@ def _voix_numeriques_classees(freq, rendus, proches=None):
                 rang = propositions.rang(freq, mode)
             except Exception:
                 pass
-        return (0 if mode and mode == tete else 1, -rang, -vu,
-                0 if r.get("confirme") else 1, -(r.get("hits") or 0))
+        return (0 if r.get("confirme") else 1, 0 if mode and mode == tete else 1,
+                -rang, -vu, -(r.get("hits") or 0))
 
     gardes.sort(key=_cle)
     uniques, empreintes = [], []
@@ -4152,6 +3926,9 @@ def _presenter_voix_numeriques(freq, mode, band_label, target, level_db, log_ses
     jouables = []
     reserves = proches
     for r in rendus:
+        if not r.get("confirme"):
+            reserves.append(r)
+            continue
         try:
             import wave as _wave
             with _wave.open(r["wav"]) as w:
@@ -4175,7 +3952,8 @@ def _presenter_voix_numeriques(freq, mode, band_label, target, level_db, log_ses
         return None
     premier = jouables[0]
     juge = premier.get("mode")
-    ceremonie.ouvrir(band_label, ceremonie.modulation_dite(juge), label="radio_watch", bande_id=target)
+    ceremonie.ouvrir(band_label, ceremonie.modulation_dite(premier.get("protocole") or juge),
+                      label="radio_watch", bande_id=target)
     retenu = _jouer_au_choix(freq, band_label, [(r.get("mode"), r["wav"]) for r in jouables])
     ceremonie.fermer(freq, label="radio_watch")
     if retenu:  # "juge suivant" : la prise est au nom du dernier rendu ecoute
@@ -4328,9 +4106,7 @@ def _protocole_prouve(res):
 
 
 def _numerique_sans_voix(freq, res):
-    """Un mode prouve sans voix a jouer se dit au journal ; le banc continue, quelqu'un
-    peut aussi parler en analogique. Une voix trop courte pour s'ouvrir (0,7 s sur un
-    relais reel) ne change rien : personne n'a rien entendu."""
+    """Journaliser la porteuse sans ouvrir le son du discriminateur."""
     preuve = res.get("preuve") or {}
     import numerique_vus
     if numerique_vus.prouve(preuve.get("propres"), preuve.get("total")):
@@ -4356,12 +4132,12 @@ def _presenter_distant(freq, mode, band_label, target, level_db, log_session, re
         log_session.noter_flux(flux)
     _completer_juges_sync(freq, res, band_label)
     res["_prouve"] = _protocole_prouve(res)   # avant les voix : il explique les sorties des autres decodeurs
-    if res.get("rendus"):
+    if res.get("rendus") and not res.get("chiffre"):
         presente = _presenter_voix_numeriques(freq, mode, band_label, target, level_db, log_session, res, machine)
         if presente is not None:
             return presente
     _numerique_sans_voix(freq, res)
-    if res.get("numerique_confirme"):
+    if res.get("numerique_confirme") and not res.get("rendus"):
         # Doctrine _reception_a_presenter : pas d'ouverture fantome ni
         # d'enregistrement vide. Clair capte -> ceremonie ; chiffre / repos /
         # signalisation seule -> appris (registre), mais pas de ceremonie.
@@ -4385,7 +4161,7 @@ def _presenter_distant(freq, mode, band_label, target, level_db, log_session, re
                                              "juge": res.get("juge") or propositions_juge(proto)})
             print(f"[radio_watch] demod deleguee {freq / 1e6:.4f} MHz : {res.get('resume')} + voix (via {machine})")
             return True
-        # Pas de voix numerique en clair : l'analogique leve encore le doute.
+        # Sans clair, ne pas rejouer le discriminateur en FM.
         if not res.get("banc"):
             log_session.discard()
             noise_signatures.record_capture("rtl_fm", freq, mode, band_label, target, None, None,
@@ -4398,6 +4174,12 @@ def _presenter_distant(freq, mode, band_label, target, level_db, log_session, re
         print(f"[radio_watch] demod deleguee {freq / 1e6:.4f} MHz : porteuse numerique active "
               f"(sync {res.get('sync_hits')}), pas de decode clair, pas d'analogique")
         _noter_active(freq, "numerique", protocole=proto, modulation=mode, target=target, label=band_label)
+        return "appris"
+    if not prise_unique.analogique_admis("nfm", [], res):
+        _garder_flux(res, freq, mode, band_label)
+        log_session.discard()
+        _noter_active(freq, "numerique", protocole=proto, target=target, label=band_label)
+        print(f"[radio_watch] {freq / 1e6:.4f} MHz : signal numerique sans voix, analogique coupe")
         return "appris"
     if res.get("banc"):
         return _presenter_banc(freq, mode, band_label, target, level_db, log_session, res, machine)
@@ -4590,19 +4372,13 @@ _derniere_preuve = {"freq": None, "raison": None, "mesures": None}
 
 
 def _modulations_prouvees(freq, mode):
-    """Ordre d'essai local, quand le banc de la compagne n'est pas la.
-
-    La signature ne retire plus la modulation de la bande. On la teste
-    d'abord. Les autres suivent, au cas ou elle ne confirme pas. Un
-    demodulateur assez confirme sur cette frequence passe devant : s'il
-    ouvre, l'appelant s'arrete la.
-    """
+    """La mesure courante prime sur la bande et les votes anterieurs."""
     try:
         import modulation_iq
         prouvees, raison, mesures = modulation_iq.prouver(freq)
     except Exception as exc:
         prouvees, raison, mesures = [], f"preuve impossible ({exc!r})", None
-    _derniere_preuve.update(freq=freq, raison=raison, mesures=mesures)
+    _derniere_preuve.update(freq=freq, raison=raison, mesures=mesures, modes=prouvees or [])
     if mode == "wfm":
         # Plus de "FM large, seule hypothese" (2026-11-13, agnostique) : la bande
         # de diffusion balayee va de 85 a 110 MHz, et rien n'empeche physiquement
@@ -4622,7 +4398,7 @@ def _modulations_prouvees(freq, mode):
     suite = []
     analogiques = ["am", "nfm", "usb", "lsb"]
     tete = [sur] if sur in analogiques else []
-    for m in tete + [mode] + list(prouvees or []) + analogiques:
+    for m in list(prouvees or []) + ["nfm"] + tete + [mode] + analogiques:
         if m in analogiques and m not in suite:
             suite.append(m)
     if not suite:
@@ -4770,6 +4546,7 @@ def _handle_candidate(freq, mode, band_label, target=None, level_db=None):
         if r is not None:
             return r
     ordre = _modulations_prouvees(freq, mode)
+    ordre = [m for m in ordre if prise_unique.analogique_admis(m, _derniere_preuve["modes"], {})]
     for i, m in enumerate(ordre):
         if i and _lock_pending():   # la console demande la main
             return False
@@ -4845,11 +4622,6 @@ def _ecoute_candidat(freq, mode, band_label, target=None, level_db=None, dernier
                                                                         prelisten_max=prelisten_max)
         if heard:
             _etiqueter_bruts("analogique")
-            if mode == "nfm":  # canal mixte : la suite de la conversation peut venir en DMR (2026-10-24)
-                _noter_mixte(freq)
-                canal = _canal_mixte(freq)
-                if canal:
-                    _suivi_mixte(canal, band_label, target, numerique_d_abord=True)
             ceremonie.fermer(freq, label="radio_watch")
             path = log_session.finalize()
             _save_raw(path)
@@ -5002,18 +4774,26 @@ def _settings(target):
 def scan_fm_band(band):
     margin_db = band.get("margin_db", NOISE_MARGIN_DB) + _settings(band["name"])["marge_detection_db"]
     span_hz = band.get("span_hz", 25_000)
-    candidates = check_channels_relative(band["channels"], span_hz=span_hz, margin_db=margin_db)
+    def noter_mesure(f):
+        if band.get("stations_mesurees"):
+            stations.noter_mesure(band["stations_mesurees"])
+        for active in band.get("actives_mesurees", []):
+            frequences_actives.visiter(active)
+
+    mesure = noter_mesure if "stations_mesurees" in band else None
+    candidates = check_channels_relative(band["channels"], span_hz=span_hz, margin_db=margin_db, mesure=mesure)
     if band["name"].startswith("relais_"):
         relais.note_ecoutes(band["channels"])  # audibilite des relais appris (commande "relais")
     for freq, db in candidates:
         print(f"[radio_watch] candidat sur {band['name']} a {freq/1e6:.5f} MHz (niveau brut {db:.1f} dB, depasse le plancher local de {margin_db} dB min.)")
-        if band["name"].startswith("stations_"):
+        if band["name"].startswith("stations_") and not band.get("actives_mesurees"):
             freq = _recaler(freq, band["mode"])
         label = _station_name(freq, band["mode"]) or ceremonie.bande_dite(band["name_spoken"], "canal")
         # True : une reception presentee. "appris" (numerique sans clair) ou rien
         # (2026-11-05) : ce n'est pas une ecoute, on passe au pic suivant.
-        if _handle_candidate(freq, band["mode"], label, band["name"], level_db=db) is True:
-            _station_capture(freq, band["mode"])
+        hypothese = band["mode"] if not band["mode"].startswith("-") else "nfm"
+        if _handle_candidate(freq, hypothese, label, band["name"], level_db=db) is True:
+            _station_capture(freq, hypothese)
             return True
     return False
 
@@ -5055,7 +4835,7 @@ def _scan_locked(capture):
     normal (squelch reel, annonce, diffusion, journal), sur une seule
     frequence. Retourne True si une transmission a ete relayee."""
     if capture.get("source") == "dmr" or capture.get("target") == "dmr":
-        return _dmr_ecoute(capture["freq_hz"], dwell_sec=20)
+        return _handle_candidate(capture["freq_hz"], "nfm", "fréquence active", "actives_nfm")
     if capture["source"] == "airband":
         window = next((w for w in airband_bridge.AIRBAND_WINDOWS if w["name"] == capture["target"]), None)
         port = next((pt for f, pt in window["channels"] if f == capture["freq_hz"]), None) if window else None
@@ -5233,6 +5013,7 @@ def main():
     manual_pending = (None, 0.0)  # (frequence, mode) demandee, et depuis quand
     fm_bands = [b for b in BANDS if b["type"] == "fm_channels"]
     sweep_bands = [b for b in BANDS if b["type"] == "sweep"]
+    dernier_passage = {}
     sweep_idx = 0
     device_down_announced = False
 
@@ -5538,14 +5319,28 @@ def main():
         except Exception as exc:
             print(f"[radio_watch] stations probables : {exc!r}")
             probable = []
-        for band in fm_bands + relais.bands() + probable + frequences_actives.bands():
+        import interets
+        actives = frequences_actives.bands(proprietaire=recepteurs.pour_frequence)
+        sources = [b for b in actives + relais.bands() + probable
+                   if not interets.disabled(b["name"]) and not restreint.exclu(b["name"])]
+        revisites = frequences_actives.regrouper(sources, recepteurs.pour_frequence)
+        # Tourniquet entre cycles. Aucun nouveau candidat apres le budget,
+        # une emission en cours va a son terme. Les non-mesures restent dus.
+        revisites = list(revisites)
+        revisites.sort(key=lambda b: dernier_passage.get(b["channels"][0], 0))
+        debut_revisites = time.monotonic()
+        for band in revisites + fm_bands:
+            if "stations_mesurees" in band and time.monotonic() - debut_revisites >= 120:
+                continue
             if _lock_pending():
                 break
-            if not _a_moi_bande(band):
+            if "stations_mesurees" not in band and not _a_moi_bande(band):
                 continue   # une autre cle tient cette frequence
             import interets
             if interets.disabled(band["name"]) or restreint.exclu(band["name"]):
                 continue  # interet "désactivé" ou hors du mode restreint : bande sautee
+            if "stations_mesurees" in band:
+                dernier_passage[band["channels"][0]] = time.monotonic()
             if scan_fm_band(band):
                 activity = True
 

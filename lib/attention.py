@@ -15,8 +15,8 @@ Chaque cible (fenetre RTLSDR-Airband, bande balayee, ACARS) a un SCORE :
 
 Le scanner en tire son programme de cycle (plan_cycle) : temps d'ecoute plus
 long et visites supplementaires la ou ca pique, bandes balayees choisies par
-anciennete + score, avec un PLANCHER D'EXPLORATION (toute bande balayee revue
-au moins toutes les SWEEP_FLOOR_SEC) et un surplus de temps par cycle borne
+anciennete + score, avec priorite aux deux bandes les plus en retard
+apres SWEEP_FLOOR_SEC et un surplus de temps par cycle borne
 (MAX_EXTRA_SEC_PER_CYCLE) pour ne pas affamer le reste.
 """
 import chemins
@@ -46,7 +46,7 @@ DWELL_GAIN = 0.5                # ecoute = base x (1 + gain x piqure)
 MAX_DWELL_SEC = 60
 EXTRA_VISIT_SCORE = 1.5         # a partir de la, une deuxieme visite dans le cycle
 MAX_EXTRA_SEC_PER_CYCLE = 150   # surplus total par cycle (au-dela, les bonus sont reduits)
-SWEEP_FLOOR_SEC = 1800          # toute bande balayee revue au moins toutes les 30 min
+SWEEP_FLOOR_SEC = 1800          # seuil de retard, pas une garantie de cadence
 SECOND_SWEEP_SCORE = 1.0        # une bande balayee qui pique fort a droit a un 2e balayage
 MID_FLOOR = 0.3  # au-dessus : activite "moyenne", intercalee (pas releguee en fin de cycle)
 ACARS_BASE_DWELL = 30
@@ -54,7 +54,6 @@ ACARS_BASE_DWELL = 30
 # sequence) : cible -> duree d'ecoute de base. Voir radio_watch.DATA_SCANNERS.
 DATA_WINDOWS = {"acars": ACARS_BASE_DWELL, "vdl2": 25, "aprs": 30, "capteurs": 30,
                 "pagers": 30, "adsb": 30, "balises": 55, "sondes": 45, "lora": 30, "dab": 45,
-                "dmr": 20,  # veille des frequences DMR captees (radio_watch._dmr_window, 2026-10-07)
                 "tetra": 28,  # porteuses TETRA via la machine compagne (radio_watch._tetra_window, 2026-10-26)
                 "rds": 45,  # RDS des radios FM via redsea (watchers/rds_watch.py, 2026-11-01)
                 "marine_donnees": 30,  # AIS + ASN canal 70 (watchers/marine_watch.py, 2026-11-01)
@@ -275,7 +274,7 @@ def plan_cycle(windows, sweeps):
         if s[0] == "airband" and pres.get(id(s), 0.0) >= EXTRA_VISIT_SCORE:
             steps.append(["airband", s[1], s[2], s[1].get("dwell_sec", 15), s[4]])
 
-    # Bandes balayees. 1) Plancher d'exploration STRICT : une bande pas revue
+    # Bandes balayees. 1) Rattrapage : une bande pas revue
     # depuis SWEEP_FLOOR_SEC passe avant tout (la plus oubliee d'abord). 2) Sinon,
     # anciennete + piqure. 3) En plus, la bande la plus piquee (si elle pique
     # assez) a droit a son propre balayage dans le cycle.
@@ -289,10 +288,13 @@ def plan_cycle(windows, sweeps):
             first = max(sweeps, key=lambda b: (now - last(b)) / plancher + pressure(b["name"], state, ctx)[0])
         chosen = [first]
         hottest = max(sweeps, key=lambda b: pressure(b["name"], state, ctx)[0])
-        if hottest is not first and pressure(hottest["name"], state, ctx)[0] >= SECOND_SWEEP_SCORE:
+        if len(stale) > 1:
+            chosen.append(sorted(stale, key=last)[1])
+        elif hottest is not first and pressure(hottest["name"], state, ctx)[0] >= SECOND_SWEEP_SCORE:
             chosen.append(hottest)
-        for b in chosen:
-            steps.append(["sweep", b, b["name"], None, pressure(b["name"], state, ctx)[2]])
+        for i, b in enumerate(chosen):
+            position = (0 if i == 0 else len(steps) // 2) if stale else len(steps)
+            steps.insert(position, ["sweep", b, b["name"], None, pressure(b["name"], state, ctx)[2]])
     return [tuple(s) for s in steps]
 
 

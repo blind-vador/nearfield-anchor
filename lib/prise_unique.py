@@ -37,7 +37,8 @@ def active():
 
 
 def commande(freq_hz):
-    return RTL_FM[:1] + ["-f", str(int(freq_hz))] + RTL_FM[1:]
+    import recepteurs
+    return RTL_FM[:1] + recepteurs.d() + ["-f", str(int(freq_hz))] + RTL_FM[1:]
 
 
 class Prise:
@@ -206,6 +207,16 @@ class _Flux:
         return None if self._fil.is_alive() else 0
 
 
+def analogique_admis(mode, mesures, resultat):
+    """Le signal prime sur la memoire. BLU seulement du cote mesure."""
+    if any(resultat.get(k) for k in ("_prouve", "_numerique_prouve", "digital_actif",
+                                      "numerique_confirme", "chiffre")):
+        return False
+    if mode in ("usb", "lsb"):
+        return list(mesures or []) == [mode]
+    return not mesures or mode in mesures
+
+
 class Arbitre:
     """Qui a la parole sur la frequence (voir en tete)."""
 
@@ -224,7 +235,7 @@ class Arbitre:
         """Un juge deja confirme ici n'a pas encore parle : les autres attendent."""
         with self._verrou:
             return bool(self.pref and qui != self.pref and self.gagnant is None
-                        and time.time() < self.pref_jusqua and self.pref not in self.cedes)
+                        and time.time() < self.pref_jusqua and self.pref not in self.cedes and self.pref not in self.bloques)
 
     def pref_attendu(self):
         """Un juge retenu ici (pref) n'a pas encore parle et garde sa priorite :
@@ -241,7 +252,7 @@ class Arbitre:
                 ok = self.gagnant is None
             else:
                 if (self.pref and qui != self.pref and self.gagnant is None
-                        and time.time() < self.pref_jusqua and self.pref not in self.cedes):
+                        and time.time() < self.pref_jusqua and self.pref not in self.cedes and self.pref not in self.bloques):
                     return False
                 ok = self.gagnant in (None, "analogique", qui)
             if ok:

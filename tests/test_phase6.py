@@ -82,6 +82,8 @@ class Bandit(Base):
                 mock.patch("interets.disabled", return_value=False), \
                 mock.patch.object(fa, "_deja_suivie", return_value=False):
             self.assertEqual(fa.bands()[0]["channels"], [150_000_000])
+            self.assertNotIn("visite", fa.load()[fa._cle(150_000_000)])
+            fa.visiter(150_000_000)
             e = fa.load()[fa._cle(150_000_000)]
             fa._regler_visite(e, e["visite"] + 1)                 # trop tot : pas encore regle
             self.assertNotIn("bandit", e)
