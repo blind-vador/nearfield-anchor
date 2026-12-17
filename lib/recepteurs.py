@@ -274,6 +274,10 @@ def nom_parle(ident, fiche=None):
     return f"{nom}, {antenne}" if antenne else nom
 
 
+def designation(ident):
+    return f"{nom_parle(ident)}, numéro {' '.join(ident)}. " if ident else ""
+
+
 def recenser(cles=None, maintenant=None):
     """Note les recepteurs branches au registre ; un jamais vu passe "a_mesurer"
     (ou "non_pris_en_charge"). Rend la liste des identifiants nouveaux."""

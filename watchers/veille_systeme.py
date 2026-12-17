@@ -730,33 +730,60 @@ class _Dongle:
         if not nouvelles:
             return
         self.vu = max(x["t"] for x in nouvelles)
-        recentes = dongle_fige.reinits_depuis(time.time() - DONGLE_REPETE_SEC)
-        if len(recentes) >= DONGLE_REPETE and _une_fois("dongle_repete", DONGLE_REPETE_SEC):
-            def compte():
-                return len(dongle_fige.reinits_depuis(time.time() - DONGLE_REPETE_SEC))
+        for ident in dict.fromkeys(x.get("ident") for x in nouvelles):
+            self._signaler(next(x for x in reversed(nouvelles) if x.get("ident") == ident))
+
+    def _signaler(self, derniere):
+        import dongle_fige
+        import recepteurs
+        ident = derniere.get("ident")
+        prefixe = recepteurs.designation(ident)
+        def compte():
+            return sum(x.get("ident") == ident for x in
+                       dongle_fige.reinits_depuis(time.time() - DONGLE_REPETE_SEC))
+
+        if compte() >= DONGLE_REPETE and _une_fois(f"dongle_repete_{ident}", DONGLE_REPETE_SEC):
 
             def message():
-                return dire("systeme_veille.dongle_repete", n=nombre(compte(), "fois"))
+                return prefixe + dire("systeme_veille.dongle_repete", n=nombre(compte(), "fois"))
 
             alarmes.declencher("veille_plantee", message(), source="systeme",
                                encore=lambda: compte() >= DONGLE_REPETE, actualiser=message)
             return
-        derniere = nouvelles[-1]
-        _jouer("peripherique_branche", dire("systeme_veille.dongle_reinit" if derniere.get("ok")
+        _jouer("peripherique_branche", prefixe + dire("systeme_veille.dongle_reinit" if derniere.get("ok")
                                             else "systeme_veille.dongle_reinit_echec"))
 
 
+def _cle_capteurs():
+    try:
+        chemin = FENETRES_VIDES + ".cle"
+        if time.time() - os.path.getmtime(chemin) > 3600:
+            return None
+        with open(chemin) as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
 def _capteurs_ratees():
+    import recepteurs
+    ident = _cle_capteurs()
+    if ident is None:
+        return
     try:
         with open(FENETRES_RATEES) as f:
             n = int(f.read().strip() or 0)
     except (OSError, ValueError):
         return
     if n >= RATEES_MIN and _une_fois("capteurs_ratees", RATEES_RAPPEL_SEC):
-        _jouer("veille_plantee", dire("systeme_veille.capteurs_ratees", n=nombre(n, "écoute")))
+        _jouer("veille_plantee", recepteurs.designation(ident) + dire("systeme_veille.capteurs_ratees", n=nombre(n, "écoute")))
 
 
 def _antenne():
+    import recepteurs
+    ident = _cle_capteurs()
+    if ident is None:
+        return
     if _sortie(["systemctl", "is-active", "radio-watch"]) != "active":
         return
     try:
@@ -781,15 +808,15 @@ def _antenne():
         def fini(resultat):
             if resultat == "compris":
                 _derniers["antenne_compris"] = derniere
-        _log("antenne_muette")
+        _log(f"antenne_muette : capteurs sans trame, cle={ident}")
         def message():
             minutes = max(0, int((time.time() - derniere) // 60))
             h, m = divmod(minutes, 60)
             duree = nombre(h, "heure") + (" et " + nombre(m, "minute") if m else "")
-            return dire("systeme_veille.antenne_muette", heures=duree)
+            return recepteurs.designation(ident) + f"Aucune trame de capteur reçue depuis {duree}."
 
         def encore():
-            if os.path.getmtime(DERNIERE_TRAME) > derniere:
+            if _cle_capteurs() != ident or os.path.getmtime(DERNIERE_TRAME) > derniere:
                 return False
             if _sortie(["systemctl", "is-active", "radio-watch"]) in ("inactive", "failed"):
                 return "veille_arretee"

@@ -412,14 +412,13 @@ def messages_previsibles():
                                avant=COLOR_NAMES[avant], apres=COLOR_NAMES[apres])
 
 
-def _loop_alarm_sound(sound_path, short_text, duration_sec=ALARM_LOOP_DURATION_SEC):
+def _loop_alarm_sound(sound_path, short_text, duration_sec=ALARM_LOOP_DURATION_SEC, conseil=False):
     """Boucle un son + répète un texte court pendant duration_sec. Le
     verrou audio doit déjà être tenu par l'appelant -- cette fonction ne
     le gère pas elle-même, pour permettre d'enchaîner ensuite un conseil
     de sécurité dans le même verrou sans coupure."""
-    deadline = time.time() + duration_sec
-    while time.time() < deadline:
-        speak_with_lead_sound(sound_path, short_text, sound_timeout_sec=90, label="meteo_watch", repetitive=True)
+    import alarmes
+    alarmes.boucle_meteo(sound_path, short_text, duration_sec, "meteo_watch", speak_with_lead_sound, conseil)
 
 
 def _speak_initial_alert(level, phenomenon, advice_text=None):
@@ -431,7 +430,7 @@ def _speak_initial_alert(level, phenomenon, advice_text=None):
     short_text = texte_alerte(level, phenomenon)
     lock = audio_lock.acquire()
     try:
-        _loop_alarm_sound(sound_path, short_text)
+        _loop_alarm_sound(sound_path, short_text, conseil=bool(advice_text))
         if advice_text:
             speak(advice_text, repetitive=True)
     finally:

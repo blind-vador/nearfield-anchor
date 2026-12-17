@@ -2636,8 +2636,28 @@ def _mesure_en_fond(ident, index, produit, liste):
         _supervision["mesure"] = None
 
 
+def _connexions_radio(cles):
+    etat = {c["ident"]: (c["usb"], c.get("devnum")) for c in cles if c["prise_en_charge"]}
+    avant = _supervision.get("connexions")
+    _supervision["connexions"] = etat
+    if avant is None:
+        return
+    messages = []
+    for ident, prise in avant.items():
+        if etat.get(ident) != prise:
+            action = "reconnectée" if ident in etat else "débranchée"
+            print(f"[radio_watch] USB {ident} {prise[0]} {action}", flush=True)
+            messages.append(f"Clé radio {action}. " + recepteurs.designation(ident))
+    for ident in etat.keys() - avant.keys():
+        print(f"[radio_watch] USB {ident} {etat[ident][0]} connectée", flush=True)
+        messages.append("Clé radio connectée. " + recepteurs.designation(ident))
+    if messages:
+        threading.Thread(target=_dire_recepteurs, args=(" ".join(messages),), daemon=True).start()
+
+
 def _superviser_une_fois(liste):
     cles = recepteurs.detecter()
+    _connexions_radio(cles)
     fiches = recepteurs.lire()["cles"]
     for ident in recepteurs.recenser(cles):
         c = next(c for c in cles if c["ident"] == ident)

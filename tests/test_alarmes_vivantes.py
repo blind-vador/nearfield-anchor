@@ -123,6 +123,7 @@ class Alarmes(unittest.TestCase):
         os.utime(trame, (1000, 1000))
         vides = self.tmp / "vides"
         vides.write_text("8")
+        (self.tmp / "vides.cle").write_text("TEST1234")
         self.remplace(v, "DERNIERE_TRAME", str(trame))
         self.remplace(v, "FENETRES_VIDES", str(vides))
         self.remplace(v, "_sortie", lambda args: "active")
@@ -131,6 +132,7 @@ class Alarmes(unittest.TestCase):
         with patch.object(time, "time", return_value=1000 + 4*3600):
             v._antenne()
         self.assertIn("4 heures", lancer.call_args.args[1])
+        self.assertIn("T E S T 1 2 3 4", lancer.call_args.args[1])
         controles = lancer.call_args.kwargs
         with patch.object(time, "time", return_value=1000 + 9*3600 + 60):
             self.assertIn("9 heures et 1 minute", controles["actualiser"]())
