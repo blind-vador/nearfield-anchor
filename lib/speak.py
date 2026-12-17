@@ -119,11 +119,11 @@ def _dire_journal_notice(journal="radio"):
         audio_lock.release(lock)
 
 
-def speak(text, voice="fr", source=None):
+def speak(text, voice="fr", source=None, repetitive=False):
     """Annonce sans son d'accompagnement, dans la voix de la source (commande
     "voix", lib/voix_sources.py) : Microsoft si choisi et present, sinon la
     voix de secours (Piper), espeak en dernier."""
-    _annoncer(None, text, label="speak", source=source)
+    _annoncer(None, text, label="speak", source=source, repetitive=repetitive)
 
 
 async def _do_synthesize(text, voice, path, rate="+0%", pitch="+0Hz"):
@@ -230,9 +230,11 @@ def _echantillon(text, choix):
     """Echantillon en cache pour ce choix de voix : la voix fixee, ou (voix
     aleatoire) n'importe quel echantillon du meme moteur et du meme debit."""
     folder = _repetitive_cache_dir(text)
+    path = voix_sources.fichier_cache(folder, choix)
+    if os.path.isfile(path):
+        return path
     if not choix.get("aleatoire"):
-        path = voix_sources.fichier_cache(folder, choix)
-        return path if os.path.exists(path) else None
+        return None
     suf = voix_sources.suffixe(choix)
     try:
         names = os.listdir(folder)
@@ -394,6 +396,17 @@ def _effacer(chemin):
             pass
 
 
+def _publier_cache(src, dest):
+    # Le lecteur ne doit jamais rencontrer une copie NAS a moitie ecrite.
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dest), suffix=".part")
+    os.close(fd)
+    try:
+        shutil.copyfile(src, tmp)
+        os.replace(tmp, dest)
+    finally:
+        _effacer(tmp)
+
+
 def _gemini_garde(text, choix):
     """(chemin, temporaire) de la phrase dite par cette voix Gemini : l'echantillon garde s'il existe,
     sinon fabrique et garde (dossier de la phrase repetitive) ; (None, False) si Gemini ne repond pas."""
@@ -407,7 +420,7 @@ def _gemini_garde(text, choix):
     try:
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         remember_repetitive(text)
-        shutil.copyfile(son, dest)
+        _publier_cache(son, dest)
         os.remove(son)
         return dest, False
     except OSError:
@@ -437,6 +450,13 @@ def preparer(text, voix=None, debit=None, source="logiciels"):
     if not text or choix.get("aleatoire") or choix.get("moteur") not in ("gemini", "edge", "piper"):
         return False
     remember_repetitive(text)
+    return preparer_choix(text, choix)
+
+
+def preparer_choix(text, choix):
+    """Choix deja resolu, sans nouveau tirage ni substitution de voix."""
+    if _echantillon(text, choix):
+        return True
     if choix["moteur"] == "gemini":
         chemin, temporaire = _gemini_garde(text, choix)
         if temporaire:
@@ -444,8 +464,6 @@ def preparer(text, voix=None, debit=None, source="logiciels"):
         return bool(chemin) and not temporaire
     if choix["moteur"] == "piper":
         return bool(piper_sample(text, choix))
-    if _echantillon(text, choix):
-        return True
     holder = [None]
     _synthesize_edge_tts(text, holder, [choix["voix"]], choix["debit"], choix["hauteur"])
     if not holder[0]:
@@ -455,7 +473,7 @@ def preparer(text, voix=None, debit=None, source="logiciels"):
         dest = voix_sources.fichier_cache(_repetitive_cache_dir(text), choix)
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         if not os.path.exists(dest):
-            shutil.copyfile(audio_path, dest)
+            _publier_cache(audio_path, dest)
         return True
     except OSError:
         return False
@@ -580,6 +598,21 @@ def _annoncer(sound_path, text, sound_timeout_sec=15, label="speak", repetitive=
         else:
             voix()
 
+    # Avant le decoupage en nombres et avant un secours en direct.
+    if not repetitive:
+        try:
+            import phrases_fixes
+            repetitive = phrases_fixes.est_fixe(text)
+        except Exception as exc:
+            print(f"[speak] catalogue indisponible : {exc!r}")
+    if repetitive:
+        text = " ".join(text.split())
+        for cible in (choix.get("demande"), choix):
+            if cible and not voix_sources.en_direct(cible):
+                cached = _echantillon(text, cible)
+                if cached:
+                    play(cached)
+                    return
     if voix_sources.en_direct(choix):
         import atomes_parole
         text = atomes_parole.indicatifs_en_clair(text)
@@ -687,7 +720,7 @@ def _annoncer(sound_path, text, sound_timeout_sec=15, label="speak", repetitive=
                     try:
                         os.makedirs(os.path.dirname(dest), exist_ok=True)
                         if not os.path.exists(dest):
-                            shutil.copyfile(audio_path, dest)
+                            _publier_cache(audio_path, dest)
                     except OSError as exc:
                         print(f"[speak] echec sauvegarde cache repetitif : {exc}")
                 play(audio_path)

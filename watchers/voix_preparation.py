@@ -27,6 +27,7 @@ import chemins
 import os
 import sys
 import time
+import threading
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # la console du depot (pas ~/autopilot/console, ancienne copie qui masquait les
@@ -83,7 +84,7 @@ def console_jobs():
     import voix
     import voix_cmd
     voix.reload()
-    textes = []
+    textes = list(_du_jour())
     for key in phrases.base():
         text = phrases.texte(key)
         if text and "{" not in text and voix._cacheable(text):
@@ -96,6 +97,147 @@ def console_jobs():
         if not voix._cached(text, v, r):
             jobs.append((v, r, text, voix._cache_path(text, v, r)))
     return jobs
+
+
+def _meteo():
+    try:
+        import meteo_watch
+        yield from meteo_watch.messages_previsibles()
+    except Exception as exc:
+        print(f"[voix_preparation] meteo : {exc!r}")
+
+
+_relire = threading.Event()
+
+
+def _choix_distants(source):
+    """Piper et Mac ont deja leur file par lots. Jamais de tirage ici."""
+    import voix_sources as vs
+    r = vs.reglage(source)
+    mode = r["voix"]
+    hasard = mode in (*vs.MODES_MELANGES, vs.ALEATOIRE, vs.ALEATOIRE_PIPER)
+    voix = vs.tirage(mode) if hasard else [mode]
+    for v in dict.fromkeys(voix):
+        if hasard and not vs.permise(v):
+            continue
+        famille = vs.fournisseur(v)
+        if famille not in ("microsoft", "google", "gemini"):
+            continue
+        if famille == "microsoft" and not vs.microsoft_ok():
+            continue
+        if famille == "gemini":
+            yield dict(moteur="gemini", voix=v, debit=r["debit"], hauteur=vs.NEUTRE_HAUTEUR)
+        else:
+            yield dict(vs._rendu(v, r), aleatoire=False)
+
+
+def _du_jour():
+    import phrases
+    if phrases.persona_active():
+        for key, entry in phrases.base().items():
+            if phrases.rewritable(key, entry):
+                texte = phrases.texte(key)
+                if texte and texte != entry["texte"] and "{" not in texte:
+                    yield " ".join(texte.split())
+
+
+def _textes_distants():
+    import phrases_fixes as fixes
+    import voix_cmd
+    import phrases
+    for t in _meteo():
+        yield t, ("alertes",)
+    for t in _du_jour():
+        yield t, ("console",)
+        if t in fixes.annonces():
+            yield t, fixes.sources_annonce(t)
+    for t in voix_cmd.echo_texts():
+        yield t, ("touches",)
+    for t in sorted(fixes.annonces()):
+        sources = fixes.sources_annonce(t)
+        yield t, sources
+    for t in sorted(fixes.toutes()):
+        yield t, ("console",)
+    for key in phrases.base():
+        t = phrases.texte(key)
+        if t and "{" not in t:
+            yield t, ("console",)
+
+
+def _manquants():
+    import speak
+    import voix
+    import voix_sources as vs
+    choix = {s: list(_choix_distants(s)) for s in [*vs.ANNONCES, "touches", "console"]}
+    vus = set()
+    for texte, sources in _textes_distants():
+        texte = " ".join(texte.split())
+        if not texte:
+            continue
+        for source in (vs.ANNONCES if None in sources else sources):
+            console = source in ("console", "touches")
+            if source == "console" and not voix._cacheable(texte):
+                continue
+            for c in choix.get(source, ()):
+                if console:
+                    path = voix._cache_path(texte, c["voix"], voix._rk(c))
+                else:
+                    path = vs.fichier_cache(speak._repetitive_cache_dir(texte), c)
+                if path in vus:
+                    continue
+                vus.add(path)
+                if not os.path.isfile(path):
+                    yield texte, c, path, console
+
+
+def _fabriquer(texte, c, path, console):
+    import speak
+    import voix
+    if os.path.isfile(path):
+        return True
+    if not console:
+        return speak.preparer_choix(texte, c)
+    if c["moteur"] == "edge":
+        audio = voix._synthesize(texte, c["voix"], voix._rk(c))
+        if audio:
+            voix._store(audio, path)
+    elif c["moteur"] == "piper":
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        piper_out.to_file(texte, path, voice_id=c["voix"], scale_len=piper_out.length_scale(c["debit"]))
+    return os.path.isfile(path)
+
+
+def _distantes():
+    """Un appel a la fois. Un fournisseur en panne ne bloque pas les autres."""
+    import collections
+    import voix_sources as vs
+    delais = {"microsoft": 2, "google": 30, "gemini": 15}
+    prochain = {}
+    while True:
+        _relire.clear()
+        try:
+            files = collections.defaultdict(collections.deque)
+            for job in _manquants():
+                if _relire.is_set():
+                    break
+                files[vs.fournisseur(job[1]["voix"])].append(job)
+            print("[voix_preparation] distantes manquantes", {f: len(q) for f, q in files.items()})
+            while files and not _relire.is_set():
+                f = min(files, key=lambda k: prochain.get(k, 0))
+                if _relire.wait(max(0, prochain.get(f, 0) - time.monotonic())):
+                    break
+                job = files[f].popleft()
+                if not files[f]:
+                    del files[f]
+                try:
+                    ok = _fabriquer(*job)
+                except Exception as exc:
+                    print(f"[voix_preparation] {f} : {exc!r}")
+                    ok = False
+                prochain[f] = time.monotonic() + (delais[f] if ok else 300)
+        except Exception as exc:
+            print(f"[voix_preparation] preparation distante : {exc!r}")
+        _relire.wait(PAUSE_DONE_SEC)
 
 
 def announce_jobs():
@@ -121,22 +263,30 @@ def announce_jobs():
     def add(text, sources):
         if text and text.strip():
             textes.setdefault(text.strip(), set()).update(sources)
+    for text in _meteo():
+        add(text, {"alertes"})
+    for text in _du_jour():
+        if text in phrases_fixes.annonces():
+            add(text, phrases_fixes.sources_annonce(text))
     for c in restreint.cibles():  # noms de bandes et de canaux annonces par le scanner
         add(c["libelle"], {"radio"})
     for text, sources in annonce_morceaux.fixed_fragments_sources().items():
         add(text, sources)
     for s in phrases_fixes.annonces():  # sans ponctuation finale, comme les morceaux
+        add(s, phrases_fixes.sources_annonce(s))
         add(s[:-1] if s[-1:] in ".!?" else s, phrases_fixes.sources_annonce(s))
     try:
         for name in os.listdir(TTS_CACHE_DIR):
             path = os.path.join(TTS_CACHE_DIR, name, speak.TEXT_FILE)
             if os.path.exists(path):
                 with open(path, encoding="utf-8") as f:
-                    add(f.read(), {None})
+                    ancien = f.read().strip()
+                    if ancien not in textes:
+                        add(ancien, {None})
     except OSError:
-        return []
+        pass
     jobs = []
-    for text in sorted(textes):
+    for text in textes:
         sources = textes[text]
         voix = toutes if None in sources else set().union(*(par_source.get(src, set()) for src in sources))
         if text in vocab:
@@ -290,7 +440,7 @@ def run_once():
         _edge_atomes()
     except Exception as exc:
         print(f"[voix_preparation] atomes Microsoft : {exc!r}")
-    jobs = announce_jobs() + console_jobs() + presentation_jobs()
+    jobs = list(dict.fromkeys(announce_jobs() + console_jobs() + presentation_jobs()))
     if not jobs:
         return 0
     # Voix d'ailleurs (2026-10-22) : jamais confiees en lot a la compagne (pas de
@@ -309,7 +459,9 @@ def run_once():
     jobs = [j for j in jobs if not piper_out.virtuelle(j[0])]
     if externes:
         voice, rate = externes[0][0], externes[0][1]
-        tous = [(t, p) for v, r, t, p in externes if (v, r) == (voice, rate)]
+        urgents = set(_meteo())
+        tous = [(t, p) for v, r, t, p in externes if (v, r) == (voice, rate)
+                and (externes[0][2] not in urgents or t in urgents)]
         # Lots a la suite (2026-11-06) : refaire la liste apres chaque lot, c'est
         # 57 000 fichiers verifies et 6 s de processeur tous les 25 sons.
         debut = time.time()
@@ -347,6 +499,7 @@ def run_once():
 
 def main():
     print("[voix_preparation] demarrage")
+    threading.Thread(target=_distantes, daemon=True, name="cache_distant").start()
     while True:
         try:
             left = run_once()
@@ -357,6 +510,7 @@ def main():
         fin = time.time() + pause
         while time.time() < fin:  # kick() : on repart tout de suite
             if os.path.exists(KICK_FLAG):
+                _relire.set()
                 os.remove(KICK_FLAG)
                 break
             time.sleep(min(15, max(0.5, fin - time.time())))

@@ -770,6 +770,11 @@ def _spawn(text, echo):
     espeak_rate = RATE_ECHO if echo else RATE_REPONSE
     source = "touches" if echo else "console"
     ch = voix_sources.choisir(source, ms_ok=cloud_ok())
+    demande = ch.get("demande") or ch
+    if demande.get("moteur") in ("edge", "piper") and (echo or _cacheable(text)):
+        pret = _cached(text, demande["voix"], _rk(demande))
+        if pret:
+            return _set_current(Clip(pret))
     if voix_sources.en_direct(ch):
         if not echo:
             try:

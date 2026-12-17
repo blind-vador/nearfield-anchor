@@ -375,6 +375,25 @@ def _alert_sound_path(level, phenomenon):
     return VIGILANCE_SOUNDS.get(level)
 
 
+def texte_alerte(level, phenomenon):
+    return dire("meteo_watch.alerte", couleur=COLOR_NAMES[level], phenomene=PHENOMENES.get(phenomenon, phenomenon))
+
+
+def messages_previsibles():
+    # Meme rendu que la veille, y compris les reformulations du jour.
+    for niveau in (3, 4):
+        for phenomene in PHENOMENES:
+            yield texte_alerte(niveau, phenomene)
+    yield from SAFETY_ADVICE.values()
+    for phenomene in PHENOMENES.values():
+        for avant in COLOR_NAMES:
+            for apres in COLOR_NAMES:
+                if avant != apres:
+                    yield dire("meteo_watch.niveau_monte" if apres > avant else "meteo_watch.niveau_baisse",
+                               phenomene=phenomene, departement=DEPARTMENT_NAME,
+                               avant=COLOR_NAMES[avant], apres=COLOR_NAMES[apres])
+
+
 def _loop_alarm_sound(sound_path, short_text, duration_sec=ALARM_LOOP_DURATION_SEC):
     """Boucle un son + répète un texte court pendant duration_sec. Le
     verrou audio doit déjà être tenu par l'appelant -- cette fonction ne
@@ -382,7 +401,7 @@ def _loop_alarm_sound(sound_path, short_text, duration_sec=ALARM_LOOP_DURATION_S
     de sécurité dans le même verrou sans coupure."""
     deadline = time.time() + duration_sec
     while time.time() < deadline:
-        speak_with_lead_sound(sound_path, short_text, sound_timeout_sec=90, label="meteo_watch")
+        speak_with_lead_sound(sound_path, short_text, sound_timeout_sec=90, label="meteo_watch", repetitive=True)
 
 
 def _speak_initial_alert(level, phenomenon, advice_text=None):
@@ -391,12 +410,12 @@ def _speak_initial_alert(level, phenomenon, advice_text=None):
     "Alerte {niveau} {phénomène} !", PUIS coupe et parle le conseil de
     sécurité une seule fois, au calme."""
     sound_path = _alert_sound_path(level, phenomenon)
-    short_text = dire("meteo_watch.alerte", couleur=COLOR_NAMES[level], phenomene=PHENOMENES.get(phenomenon, phenomenon))
+    short_text = texte_alerte(level, phenomenon)
     lock = audio_lock.acquire()
     try:
         _loop_alarm_sound(sound_path, short_text)
         if advice_text:
-            speak(advice_text)
+            speak(advice_text, repetitive=True)
     finally:
         audio_lock.release(lock)
 
@@ -407,7 +426,7 @@ def _speak_proximity_alert(level, phenomenon, minutes_threshold):
     "Alerte {niveau} {phénomène} !" -- pas de conseil répété ici, déjà
     donné à l'alerte initiale."""
     sound_path = PROXIMITY_SOUNDS[minutes_threshold]
-    short_text = dire("meteo_watch.alerte", couleur=COLOR_NAMES[level], phenomene=PHENOMENES.get(phenomenon, phenomenon))
+    short_text = texte_alerte(level, phenomenon)
     lock = audio_lock.acquire()
     try:
         _loop_alarm_sound(sound_path, short_text)

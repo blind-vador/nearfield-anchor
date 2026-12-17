@@ -61,7 +61,7 @@ def _signature():
     """Change quand une phrase est reecrite (personnalite du jour a minuit)."""
     folder = chemins.base("phrases")  # en dur (axe 4) : phrases deployees par install.sh, hors arbre du depot
     try:
-        return tuple(sorted((n, os.path.getmtime(os.path.join(folder, n))) for n in os.listdir(folder)
+        return phrases.langue(), phrases.persona_active(), tuple(sorted((n, os.path.getmtime(os.path.join(folder, n))) for n in os.listdir(folder)
                             if n.endswith(".ini")))
     except OSError:
         return None
@@ -77,7 +77,8 @@ def _tables():
 def _build():
     toutes, annonces, par_source = set(), set(), {}
     for key in phrases.base():
-        for s in split(phrases.texte(key) or ""):
+        text = " ".join((phrases.texte(key) or "").split())
+        for s in dict.fromkeys(split(text) + ([text] if text else [])):
             if "{" in s:
                 continue
             toutes.add(s)
