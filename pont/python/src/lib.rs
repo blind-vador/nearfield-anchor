@@ -12,7 +12,7 @@ use std::time::Duration;
 use pyo3::create_exception;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBytes, PyDict, PyList};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
@@ -23,6 +23,7 @@ use pont::cles::{Alg, AvecRaison, CleIdentite, Coffre as CoffreRust, CoffreLogic
 use pont::puce::{self, CoffreExterne};
 use pont::rotation;
 use pont::enveloppe;
+use pont::groupe;
 use pont::{journal, ticket, validation};
 use pont::messages::Message;
 use pont::migration::{self, Migration};
@@ -48,6 +49,7 @@ create_exception!(nearfield_pont, ErreurCle, ErreurPont);
 create_exception!(nearfield_pont, ErreurEntreeSortie, ErreurPont);
 create_exception!(nearfield_pont, MigrationRefusee, ErreurPont);
 create_exception!(nearfield_pont, DechiffrementImpossible, ErreurPont);
+create_exception!(nearfield_pont, GroupeRefuse, ErreurPont);
 
 fn err(e: Erreur) -> PyErr {
     let texte = e.to_string();
@@ -67,6 +69,7 @@ fn err(e: Erreur) -> PyErr {
         Erreur::Es(_) => ErreurEntreeSortie::new_err(texte),
         Erreur::Migration(_) => MigrationRefusee::new_err(texte),
         Erreur::Dechiffrement => DechiffrementImpossible::new_err(texte),
+        Erreur::Groupe(_) => GroupeRefuse::new_err(texte),
     }
 }
 
@@ -1178,6 +1181,181 @@ fn empreinte_objet(objet: &Bound<'_, PyAny>) -> PyResult<String> {
 
 // ---------------------------------------------------------------- module
 
+// ---------------------------------------------------------------- groupe MLS
+
+fn personne_py<'py>(py: Python<'py>, p: &groupe::Personne) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("identite", &p.identite)?;
+    d.set_item("cle", PyBytes::new(py, &p.cle))?;
+    Ok(d)
+}
+
+fn personnes_py<'py>(py: Python<'py>, ps: &[groupe::Personne]) -> PyResult<Bound<'py, PyList>> {
+    let l = PyList::empty(py);
+    for p in ps {
+        l.append(personne_py(py, p)?)?;
+    }
+    Ok(l)
+}
+
+fn changement_py<'py>(py: Python<'py>, c: &groupe::Changement) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("genre", "commit")?;
+    d.set_item("groupe", &c.groupe)?;
+    d.set_item("de", personne_py(py, &c.de)?)?;
+    d.set_item("ajoutes", personnes_py(py, &c.ajoutes)?)?;
+    d.set_item("retires", personnes_py(py, &c.retires)?)?;
+    d.set_item("epoque", c.epoque)?;
+    Ok(d)
+}
+
+/// Membre de groupes chiffrés MLS (RFC 9420). L'état entier (clés privées
+/// comprises) sort par `exporter()` : au logiciel de le ranger en lieu sûr.
+/// Les octets échangés (paquets, commits, accueils, messages) sont opaques.
+#[pyclass(module = "nearfield_pont")]
+struct GroupeMls {
+    inner: groupe::Membre,
+}
+
+#[pymethods]
+impl GroupeMls {
+    #[new]
+    fn nouveau(identite: &str) -> PyResult<Self> {
+        Ok(GroupeMls { inner: groupe::Membre::nouveau(identite).map_err(err)? })
+    }
+
+    #[staticmethod]
+    fn charger(etat: &[u8]) -> PyResult<Self> {
+        Ok(GroupeMls { inner: groupe::Membre::charger(etat).map_err(err)? })
+    }
+
+    fn exporter<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        Ok(PyBytes::new(py, &self.inner.exporter().map_err(err)?))
+    }
+
+    #[getter]
+    fn identite(&self) -> String {
+        self.inner.identite().to_string()
+    }
+
+    #[getter]
+    fn cle_signature<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, self.inner.cle_signature())
+    }
+
+    /// Paquet de clés à donner à qui doit nous ajouter (un par ajout).
+    fn paquet<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        Ok(PyBytes::new(py, &self.inner.paquet().map_err(err)?))
+    }
+
+    fn groupes(&self) -> Vec<String> {
+        self.inner.groupes()
+    }
+
+    fn creer(&mut self, nom: &str) -> PyResult<()> {
+        self.inner.creer(nom).map_err(err)
+    }
+
+    fn membres<'py>(&self, py: Python<'py>, nom: &str) -> PyResult<Bound<'py, PyList>> {
+        personnes_py(py, &self.inner.membres(nom).map_err(err)?)
+    }
+
+    fn epoque(&self, nom: &str) -> PyResult<u64> {
+        self.inner.epoque(nom).map_err(err)
+    }
+
+    fn actif(&self, nom: &str) -> PyResult<bool> {
+        self.inner.actif(nom).map_err(err)
+    }
+
+    fn en_attente(&self, nom: &str) -> PyResult<bool> {
+        self.inner.en_attente(nom).map_err(err)
+    }
+
+    /// Commit d'ajout (`commit`) et accueil des nouveaux (`bienvenue`) ; le
+    /// commit reste en attente jusqu'à `confirmer` ou `annuler`.
+    fn ajouter<'py>(&mut self, py: Python<'py>, nom: &str, paquets: Vec<Bound<'py, PyBytes>>) -> PyResult<Bound<'py, PyDict>> {
+        let paquets: Vec<Vec<u8>> = paquets.iter().map(|p| p.as_bytes().to_vec()).collect();
+        let a = self.inner.ajouter(nom, &paquets).map_err(err)?;
+        let d = PyDict::new(py);
+        d.set_item("commit", PyBytes::new(py, &a.commit))?;
+        d.set_item("bienvenue", PyBytes::new(py, &a.bienvenue))?;
+        Ok(d)
+    }
+
+    fn retirer<'py>(&mut self, py: Python<'py>, nom: &str, identites: Vec<String>) -> PyResult<Bound<'py, PyBytes>> {
+        Ok(PyBytes::new(py, &self.inner.retirer(nom, &identites).map_err(err)?))
+    }
+
+    fn confirmer(&mut self, nom: &str) -> PyResult<()> {
+        self.inner.confirmer(nom).map_err(err)
+    }
+
+    fn annuler(&mut self, nom: &str) -> PyResult<()> {
+        self.inner.annuler(nom).map_err(err)
+    }
+
+    fn rejoindre(&mut self, bienvenue: &[u8]) -> PyResult<String> {
+        self.inner.rejoindre(bienvenue).map_err(err)
+    }
+
+    fn chiffrer<'py>(&mut self, py: Python<'py>, nom: &str, donnees: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
+        Ok(PyBytes::new(py, &self.inner.chiffrer(nom, donnees).map_err(err)?))
+    }
+
+    /// Traite un message du groupe. `accepter(changement)` est appelé pour un
+    /// commit, avant qu'il s'applique : vrai pour l'accepter. Rend un dict de
+    /// genre « application » (`de`, `donnees`) ou « commit » (`de`, `ajoutes`,
+    /// `retires`, `epoque`, `accepte`, `exclu`).
+    fn recevoir<'py>(&mut self, py: Python<'py>, message: &[u8], accepter: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyDict>> {
+        let mut erreur: Option<PyErr> = None;
+        let recu = self.inner.recevoir(message, |c| {
+            match changement_py(py, c).and_then(|d| accepter.call1((d,))).and_then(|v| v.is_truthy()) {
+                Ok(oui) => oui,
+                Err(e) => {
+                    erreur = Some(e);
+                    false
+                }
+            }
+        });
+        if let Some(e) = erreur {
+            return Err(e);
+        }
+        match recu.map_err(err)? {
+            groupe::Recu::Application { groupe, de, donnees } => {
+                let d = PyDict::new(py);
+                d.set_item("genre", "application")?;
+                d.set_item("groupe", groupe)?;
+                d.set_item("de", personne_py(py, &de)?)?;
+                d.set_item("donnees", PyBytes::new(py, &donnees))?;
+                Ok(d)
+            }
+            groupe::Recu::Commit { changement, accepte, exclu } => {
+                let d = changement_py(py, &changement)?;
+                d.set_item("accepte", accepte)?;
+                d.set_item("exclu", exclu)?;
+                Ok(d)
+            }
+        }
+    }
+
+    fn oublier(&mut self, nom: &str) -> PyResult<()> {
+        self.inner.oublier(nom).map_err(err)
+    }
+}
+
+/// Vérifie un paquet de clés MLS ; rend son porteur (`identite`, `cle`).
+#[pyfunction]
+fn lire_paquet_mls<'py>(py: Python<'py>, paquet: &[u8]) -> PyResult<Bound<'py, PyDict>> {
+    personne_py(py, &groupe::lire_paquet(paquet).map_err(err)?)
+}
+
+/// Nom du groupe auquel s'adresse un message, sans le déchiffrer.
+#[pyfunction]
+fn groupe_du_message_mls(message: &[u8]) -> PyResult<String> {
+    groupe::Membre::groupe_du_message(message).map_err(err)
+}
+
 #[pymodule]
 fn nearfield_pont(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
@@ -1201,6 +1379,7 @@ fn nearfield_pont(m: &Bound<'_, PyModule>) -> PyResult<()> {
         ("ErreurEntreeSortie", py.get_type::<ErreurEntreeSortie>()),
         ("MigrationRefusee", py.get_type::<MigrationRefusee>()),
         ("DechiffrementImpossible", py.get_type::<DechiffrementImpossible>()),
+        ("GroupeRefuse", py.get_type::<GroupeRefuse>()),
     ] {
         m.add(nom, t)?;
     }
@@ -1215,6 +1394,9 @@ fn nearfield_pont(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Session>()?;
     m.add_class::<RegistreMigrations>()?;
     m.add_class::<CleReception>()?;
+    m.add_class::<GroupeMls>()?;
+    m.add_function(wrap_pyfunction!(lire_paquet_mls, m)?)?;
+    m.add_function(wrap_pyfunction!(groupe_du_message_mls, m)?)?;
     m.add_function(wrap_pyfunction!(canonique, m)?)?;
     m.add_function(wrap_pyfunction!(preparer_rotation, m)?)?;
     m.add_function(wrap_pyfunction!(type_de_preuve, m)?)?;

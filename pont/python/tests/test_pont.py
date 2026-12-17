@@ -672,3 +672,51 @@ def test_sous_tickets_lax_et_strict():
     v = np_.preparer_validation(humain, PARC, strict, "accepte")
     t = np_.emettre_sous_ticket(ordo, strict, parent, v, h)
     assert np_.verifier_sous_ticket(t, parent, ordo.cle_publique(), PARC, h)["mode"] == "strict"
+
+
+# ------------------------------------------------------------------ groupe MLS
+
+def test_groupe_mls_ajout_message_retrait():
+    a, b, c = np_.GroupeMls("alice"), np_.GroupeMls("bob"), np_.GroupeMls("chloe")
+    a.creer("equipe-1")
+    paquet = b.paquet()
+    assert np_.lire_paquet_mls(paquet) == {"identite": "bob", "cle": b.cle_signature}
+    ajout = a.ajouter("equipe-1", [paquet])
+    a.confirmer("equipe-1")
+    assert b.rejoindre(ajout["bienvenue"]) == "equipe-1"
+    ajout = b.ajouter("equipe-1", [c.paquet()])
+    b.confirmer("equipe-1")
+    vus = []
+    recu = a.recevoir(ajout["commit"], lambda ch: vus.append(ch) or True)
+    assert recu["accepte"] and not recu["exclu"]
+    assert [p["identite"] for p in vus[0]["ajoutes"]] == ["chloe"] and vus[0]["de"]["identite"] == "bob"
+    c.rejoindre(ajout["bienvenue"])
+    a = np_.GroupeMls.charger(a.exporter())                       # état rangé puis relu
+    message = c.chiffrer("equipe-1", b"plan")
+    assert np_.groupe_du_message_mls(message) == "equipe-1"
+    assert a.recevoir(message, lambda ch: True)["donnees"] == b"plan"
+    commit = a.retirer("equipe-1", ["chloe"])
+    a.confirmer("equipe-1")
+    assert b.recevoir(commit, lambda ch: True)["retires"][0]["identite"] == "chloe"
+    assert c.recevoir(commit, lambda ch: True)["exclu"]
+    with pytest.raises(np_.GroupeRefuse):
+        c.recevoir(a.chiffrer("equipe-1", b"secret"), lambda ch: True)
+
+
+def test_groupe_mls_refus():
+    a, b = np_.GroupeMls("alice"), np_.GroupeMls("bob")
+    a.creer("g")
+    ajout = a.ajouter("g", [b.paquet()])
+    a.annuler("g")                                                # commit pas publié
+    assert a.epoque("g") == 0 and not a.en_attente("g")
+    with pytest.raises(np_.GroupeRefuse):
+        b.rejoindre(b"pas un accueil")
+    with pytest.raises(np_.GroupeRefuse):
+        np_.lire_paquet_mls(b"x")
+    with pytest.raises(ZeroDivisionError):                        # l'erreur du contrôle remonte
+        a2, b2 = np_.GroupeMls("a2"), np_.GroupeMls("b2")
+        a2.creer("h")
+        r = a2.ajouter("h", [b2.paquet()]); a2.confirmer("h"); b2.rejoindre(r["bienvenue"])
+        c2 = np_.GroupeMls("c2")
+        r = b2.ajouter("h", [c2.paquet()]); b2.confirmer("h")
+        a2.recevoir(r["commit"], lambda ch: 1 / 0)
