@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import commands  # noqa: E402
 import keys  # noqa: E402
+import sourdine
 import matcher  # noqa: E402
 import refroidissement_cmd
 import refroidissement
@@ -58,6 +59,12 @@ def out(text):
 
 
 def read_keys(fd=0):
+    for key in _touches_brutes(fd):
+        if key == keys.WAKE or not sourdine.filtrer(key):
+            yield key
+
+
+def _touches_brutes(fd=0):
     """Genere une saisie par touche : caractere, controle ou sequence
     d'echappement complete (fleches, F1-F12, Alt+lettre...)."""
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -600,12 +607,13 @@ def main():
             capture_son.reparer()
         except Exception as exc:
             print(f"[console] capture : {exc!r}", file=sys.stderr)
+        sourdine.demarrer()
+        keys.start_tracker()
         voix.say_and_wait(welcome)
         # Noms de touches dans la voix choisie, prepares en fond (espeak en attendant).
         voix.prune_cache()
         voix.prewarm(voix_cmd.echo_texts())
         last_response = welcome
-        keys.start_tracker()  # modificateurs suivis en continu (Ctrl, Alt + fleches)
         key_source = read_keys(fd)
         while True:
             line = read_line(key_source)

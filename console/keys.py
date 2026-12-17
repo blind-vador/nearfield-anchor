@@ -12,6 +12,7 @@ import threading
 import time
 
 import evdev
+import sourdine
 
 from phrases import Etiquettes, dire
 
@@ -149,6 +150,8 @@ class _Tracker:
         name = self.NAMES.get(code)
         if name:
             (self.held.add if event.value else self.held.discard)(name)
+            return
+        if sourdine.touche(code, event.value, self.held):
             return
         if event.value == 1:
             mods = frozenset(self.held)

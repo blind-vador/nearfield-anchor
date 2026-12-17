@@ -141,6 +141,8 @@ WATCHERS = Etiquettes("veille", {
     "crue-watch": "crues", "sncf-watch": "trains", "adsb-watch": "avions",
     "stas-watch": "bus et tram", "log-ship": "copie des journaux", "usb-watch": "appareils USB",
     "imprimante-watch": "annonces de l'imprimante",
+    "terrain-watch": "terrain", "juges-watch": "analyse des captures", "systeme-watch": "système",
+    "compagnon-watch": "machines compagnes", "voix-preparation": "préparation des voix",
 }, "nom d'une veille (service du Pi)")
 NAS_MOUNTS = ["/media/nas/nd1", "/media/nas/nd2"]
 
@@ -244,7 +246,9 @@ def sante():
 
     states = subprocess.run(["systemctl", "is-active", *WATCHERS], capture_output=True,
                             text=True, timeout=10).stdout.split()
-    down = [WATCHERS[u] for u, s in zip(WATCHERS, states) if s != "active"]
+    import sante_sources
+    problems.extend(sante_sources.problemes())
+    down = [WATCHERS[u] for i, u in enumerate(WATCHERS) if i >= len(states) or states[i] != "active"]
     if down:
         problems.append(dire("commandes.veille_arretee", join=', '.join(down)))
         details.append(dire("commandes.veilles_actives", v1=len(WATCHERS) - len(down), len=len(WATCHERS)))

@@ -61,7 +61,7 @@ CHALEUR_ECART_SEC = 30 * 60
 DISQUES = [("/", "systeme_veille.carte_sd"), ("/media/nas/nd1", "systeme_veille.nas")]
 VEILLES = ["radio-watch", "sncf-watch", "stas-watch", "meteo-watch", "crue-watch", "adsb-watch", "terrain-watch",
            "imprimante-watch", "usb-watch", "nas-watch", "compagnon-watch", "log-ship", "pi-console",
-           "voix-preparation"]
+           "voix-preparation", "juges-watch"]
 
 _derniers = {}
 
@@ -665,6 +665,8 @@ class _Services:
                 continue
             now = time.time()
             hist = [(t, v) for t, v in self.redemarrages.get(veille, []) if now - t <= BOUCLE_FENETRE_SEC]
+            if hist and int(n) < hist[-1][1]:
+                hist.clear()  # compteur remis à zéro après un redémarrage manuel
             hist.append((now, int(n)))
             self.redemarrages[veille] = hist
             if hist[-1][1] - hist[0][1] >= BOUCLE_REDEMARRAGES and _une_fois(f"boucle_{veille}", BOUCLE_FENETRE_SEC):

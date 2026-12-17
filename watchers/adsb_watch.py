@@ -321,12 +321,34 @@ _vol_recent = {}
 
 
 
-def _merge(remote, local):
+def _merge(remote, local, pour_codes=False):
     """OpenSky + reception directe (adsb_local_watch). Rend (etats, icao
     captes seulement par l'antenne)."""
-    seen = {s[0] for s in remote}
-    local_only = {s[0] for s in local if s[0] not in seen}
-    return remote + [s for s in local if s[0] in local_only], local_only
+    def instant(s):
+        t = s[4] or s[3]
+        return t if isinstance(t, (float, int)) else 0
+
+    def valides(vecteurs):
+        for s in vecteurs:
+            if isinstance(s, (list, tuple)) and len(s) > IDX_SQUAWK and s[0]:
+                yield s
+
+    def priorite(v):
+        code = str(v[IDX_SQUAWK] or "").strip()
+        connu = len(code) == 4 and all(c in "01234567" for c in code)
+        return (pour_codes and connu, instant(v), code in EMERGENCY_SQUAWKS, connu)
+
+    par_icao = {}
+    distants = set()
+    for origine, vecteurs in (("api", remote), ("local", local)):
+        for s in valides(vecteurs):
+            icao = s[0]
+            if origine == "api":
+                distants.add(icao)
+            ancien = par_icao.get(icao)
+            if ancien is None or priorite(s) > priorite(ancien):
+                par_icao[icao] = s
+    return list(par_icao.values()), set(par_icao) - distants
 
 
 def _urgence(state):
@@ -467,7 +489,10 @@ def main():
         states, local_only = _merge(remote or [], local)
         now = time.time()
 
-        _check_emergencies(states, emergencies, now)
+        # Une position plus récente sans code ne doit ni masquer une urgence
+        # ni donner artificiellement une date plus récente à un ancien code.
+        observations, _ = _merge(remote or [], local, pour_codes=True)
+        _check_emergencies(observations, emergencies, now)
         _publish_air_context(states)
         # Ne pas attendre le verrou audio de notre propre alarme avant la prochaine observation.
         import alarmes
