@@ -400,7 +400,10 @@ def _servir(entrante):
                 print(f"[pont v2] {pair['nom']} : certificat renouvele", flush=True)
         session.fermer()
     except np_.ErreurPont as exc:
-        print(f"[pont v2] {entrante.adresse} refusee : {exc}", flush=True)
+        if arrivee:
+            print(f"[pont v2] session interrompue : {pair['nom']} ({entrante.adresse}) : {exc}", flush=True)
+        else:
+            print(f"[pont v2] {entrante.adresse} refusee : {exc}", flush=True)
     except Exception as exc:
         print(f"[pont v2] {entrante.adresse} : {exc!r}", flush=True)
     finally:
