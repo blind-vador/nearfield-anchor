@@ -74,18 +74,28 @@ CMAKE="$(command -v cmake || true)"
 
 echo "-- module v2 nearfield_pont (protocole v2 : Noise, puce) --"
 # Compile depuis pont/python si Rust est la (pont/LISEZMOI.md) ; sans lui, le pont reste en v1.
+# Recompile aussi quand la source du module change (empreinte de pont/ et pont/python, comme
+# pf-enclave plus bas) : le pont Windows le recompile a chaque installation, le Mac gardait
+# sinon un module perime (2026-12-18 : construit le 06/12, sans serde_json 1.0.157 du 08/12).
 RCARGO="$HOME/.cargo/bin/cargo"
+PSTAMP_FICHIER="$DEST/.nearfield_pont.sha1"
+PSTAMP="$(cd "$HERE/../pont" && find Cargo.toml Cargo.lock src python/Cargo.toml python/Cargo.lock \
+    python/pyproject.toml python/src -type f 2>/dev/null | LC_ALL=C sort | xargs shasum | shasum | cut -d' ' -f1)"
 if [ -n "$MOTEUR" ]; then
     echo "   (moteur : le protocole est tenu par le pont Windows)"
-elif ! "$PY" -c "import nearfield_pont" 2>/dev/null || [ -n "${NEARFIELD_PONT_NEUF:-}" ]; then
+elif ! "$PY" -c "import nearfield_pont" 2>/dev/null || [ -n "${NEARFIELD_PONT_NEUF:-}" ] \
+        || [ "$(cat "$PSTAMP_FICHIER" 2>/dev/null)" != "$PSTAMP" ]; then
     if [ -x "$RCARGO" ]; then
         MVENV="$HOME/.cache/venv-maturin"
-        { [ -x "$MVENV/bin/maturin" ] || { "$PY" -m venv "$MVENV" && "$MVENV/bin/pip" install -q 'maturin>=1.5,<2'; }; } \
-        && rm -rf "$BUILD/roues" \
-        && (cd "$HERE/../pont/python" && PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR="$HOME/.cache/cible-pont-py" \
-            "$MVENV/bin/maturin" build --release --quiet --interpreter "$PY" --out "$BUILD/roues") \
-        && "$PY" -m pip install $PIP_USER --quiet --force-reinstall --no-deps "$BUILD"/roues/nearfield_pont-*.whl \
-        || echo "!! compilation de nearfield_pont echouee"
+        if { [ -x "$MVENV/bin/maturin" ] || { "$PY" -m venv "$MVENV" && "$MVENV/bin/pip" install -q 'maturin>=1.5,<2'; }; } \
+            && rm -rf "$BUILD/roues" \
+            && (cd "$HERE/../pont/python" && PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR="$HOME/.cache/cible-pont-py" \
+                "$MVENV/bin/maturin" build --release --quiet --interpreter "$PY" --out "$BUILD/roues") \
+            && "$PY" -m pip install $PIP_USER --quiet --force-reinstall --no-deps "$BUILD"/roues/nearfield_pont-*.whl; then
+            echo "$PSTAMP" > "$PSTAMP_FICHIER"
+        else
+            echo "!! compilation de nearfield_pont echouee"
+        fi
     else
         echo "!! Rust absent (~/.cargo/bin/cargo) : protocole v2 inactif, le pont reste en v1"
     fi
