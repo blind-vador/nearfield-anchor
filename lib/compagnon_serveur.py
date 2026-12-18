@@ -97,11 +97,10 @@ def _evenement_v2(kind, cid, card, ip):
             if actuel is not None and not isinstance(actuel, CanalV2):
                 return
             _channels[cid] = CanalV2(cid)
+            _arrivee_audio(cid, card)
             _presence[cid] = {"depuis": time.time(), "vu": time.time()}
             _save_presence()
         compagnon.update_card(cid, vu=time.time(), ips=[ip] if ip else (card.get("ips") or []), v2_autonome=time.time())
-        if actuel is None and time.time() - _sons_vus.get(("parti", cid), 0) > DECONNEXION_SEC:
-            _son("mac_connecte")
         print(f"[compagnon] {card.get('nom')} connectee en v2 seule depuis {ip}")
         _results_ready.set()
         for job in compagnon.open_jobs():
@@ -113,10 +112,7 @@ def _evenement_v2(kind, cid, card, ip):
             del _channels[cid]
             _presence.pop(cid, None)
             _save_presence()
-            _sons_vus[("parti", cid)] = time.time()
-            minuteur = threading.Timer(DECONNEXION_SEC, _parti, args=(cid,))
-            minuteur.daemon = True
-            minuteur.start()
+            _depart_audio(cid, card)
 
 
 def _save_presence():
@@ -157,10 +153,37 @@ def _son(evenement, cle=None, ecart=0):
     threading.Thread(target=jouer, daemon=True).start()
 
 
-def _parti(cid):
+_departs = {}
+_annonces = set()
+
+
+def _arrivee_audio(cid, card):
+    """Sous _lock. L'interface Prismaforge a sa propre session sur le meme hote."""
+    _departs.pop(cid, None)
+    if card.get("role") != "interface" and cid not in _annonces:
+        _annonces.add(cid)
+        print(f"[compagnon] signal connexion : {card.get('nom') or cid}", flush=True)
+        _son("mac_connecte")
+
+
+def _depart_audio(cid, card):
+    """Sous _lock. Un retour annule le delai, meme si un autre depart suit."""
+    if cid not in _annonces:
+        return
+    jeton = object()
+    _departs[cid] = jeton
+    minuteur = threading.Timer(DECONNEXION_SEC, _parti, args=(cid, jeton, card.get("nom") or cid))
+    minuteur.daemon = True
+    minuteur.start()
+
+
+def _parti(cid, jeton, nom):
     with _lock:
-        revenu = cid in _channels
-    if not revenu:
+        if cid in _channels or _departs.get(cid) is not jeton:
+            return
+        del _departs[cid]
+        _annonces.discard(cid)
+        print(f"[compagnon] signal deconnexion : {nom}", flush=True)
         _son("mac_deconnecte")
 
 
@@ -188,12 +211,11 @@ class _Handler(socketserver.StreamRequestHandler):
             with _lock:
                 old = _channels.pop(cid, None)
                 _channels[cid] = channel
+                _arrivee_audio(cid, card)
                 _presence[cid] = {"depuis": time.time(), "vu": time.time()}
                 _save_presence()
             if old:
                 old.close()
-            elif time.time() - _sons_vus.get(("parti", cid), 0) > DECONNEXION_SEC:
-                _son("mac_connecte")  # vraie arrivee, pas une reconnexion eclair
             print(f"[compagnon] {hello.get('nom')} connectee depuis {self.client_address[0]}")
             # Pilote v2 (lib/pont_v2.py) : seulement si le module est installe ici ET
             # que la machine l'annonce ; sinon rien ne change pour la v1.
@@ -243,10 +265,7 @@ class _Handler(socketserver.StreamRequestHandler):
                     del _channels[cid]
                     _presence.pop(cid, None)
                     _save_presence()
-                    _sons_vus[("parti", cid)] = time.time()
-                    minuteur = threading.Timer(DECONNEXION_SEC, _parti, args=(cid,))
-                    minuteur.daemon = True
-                    minuteur.start()
+                    _depart_audio(cid, card)
             channel.close()
 
 

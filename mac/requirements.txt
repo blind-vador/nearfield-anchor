@@ -17,6 +17,7 @@ cycler==0.12.1
 decorator==5.3.1
 DeepFilterLib==0.5.6
 DeepFilterNet==0.5.6
+# Conserver le verrouillage exact. Les versions anterieures a 4.3.0 sont exclues.
 filelock==4.3.3
 fonttools==4.68.0
 fsspec==2026.9.0

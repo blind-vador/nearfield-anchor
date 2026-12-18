@@ -41,6 +41,18 @@ if [ ! -x "$VENV/bin/python" ]; then
 fi
 "$VENV/bin/python" -m pip -q install --upgrade pip
 "$VENV/bin/python" -m pip -q install -r "$HERE/requirements.txt"
+"$VENV/bin/python" - "$HERE/requirements.txt" <<'PY'
+from importlib.metadata import version
+from pathlib import Path
+import sys
+from packaging.version import Version
+
+attendue, = [ligne.split("==")[1].strip() for ligne in Path(sys.argv[1]).read_text().splitlines()
+             if ligne.startswith("filelock==")]
+installee = version("filelock")
+if installee != attendue or Version(installee) < Version("4.3.0"):
+    sys.exit(f"filelock {installee} incompatible, version attendue {attendue} (minimum 4.3.0)")
+PY
 
 echo "=== 2/5  modèles (PANNs CNN14 + labels) ==="
 mkdir -p "$PANNS"
