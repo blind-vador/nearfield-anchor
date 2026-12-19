@@ -28,6 +28,8 @@ import threading
 import time
 import wave
 
+import son_pcm  # audioop retiré en Python 3.13
+
 HOME = os.path.expanduser("~/.nearfield-bridge")
 DSD_NEO = os.path.join(HOME, "radio", "bin", "dsd-neo")
 BW_KHZ = 48                      # baseband DSP 48 kHz : 10 echantillons/symbole a 4800 sym/s
@@ -132,12 +134,11 @@ def _rms_wav(path):
     try:
         if not os.path.exists(path) or os.path.getsize(path) < 2048:
             return 0
-        import audioop
         with wave.open(path) as w:
             if w.getsampwidth() != 2:
                 return 0
             data = w.readframes(w.getnframes())
-        return audioop.rms(data, 2) if data else 0
+        return son_pcm.rms(data, 2) if data else 0
     except Exception:
         return 0
 
@@ -152,13 +153,12 @@ def _audio_actif(path):
         sz = os.path.getsize(path)
         if sz < 44 + 4000:
             return False
-        import audioop
         with open(path, "rb") as f:
             f.seek(max(44, sz - 48000))   # ~0,5 s a 48 kHz mono 16 bits
             data = f.read()
         if len(data) % 2:
             data = data[:-1]
-        return bool(data) and audioop.rms(data, 2) >= AUDIO_RMS_MIN
+        return bool(data) and son_pcm.rms(data, 2) >= AUDIO_RMS_MIN
     except Exception:
         return False
 

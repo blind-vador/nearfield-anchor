@@ -49,6 +49,8 @@ import threading
 import time
 import wave
 
+import son_pcm  # audioop retiré en Python 3.13
+
 HOME = os.path.expanduser("~/.nearfield-bridge")
 # Le Mac compagnon (construire_dsd_neo.sh), puis le Pi lui-meme (construire_dsd_neo_pi.sh,
 # 2026-11-08 : le Pi decode le TETRA seul quand aucune machine compagne n'est la).
@@ -348,12 +350,11 @@ def _rms_wav(path):
     try:
         if not os.path.exists(path) or os.path.getsize(path) < 2048:
             return 0
-        import audioop
         with wave.open(path) as w:
             if w.getsampwidth() != 2:
                 return 0
             data = w.readframes(w.getnframes())
-        return audioop.rms(data, 2) if data else 0
+        return son_pcm.rms(data, 2) if data else 0
     except Exception:
         return 0
 

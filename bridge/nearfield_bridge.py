@@ -45,6 +45,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import pont_protocole as proto  # noqa: E402
 import travaux_externes  # noqa: E402
+import son_pcm  # noqa: E402  (audioop retiré en Python 3.13)
 
 WINDOWS = sys.platform == "win32"
 if WINDOWS:
@@ -630,8 +631,7 @@ def tetra_to_pi(link, msg):
                             if not data:
                                 break
                             if ch == 2:
-                                import audioop
-                                data = audioop.tomono(data, 2, 0.5, 0.5)
+                                data = son_pcm.tomono(data, 2, 0.5, 0.5)
                             if not link.send({"type": "tetra_voix", "reponse_a": rid, "n": n,
                                               "taux": taux, "pcm": base64.b64encode(data).decode()}):
                                 break
@@ -693,8 +693,7 @@ def numerique_to_pi(link, msg):
                     if not data:
                         break
                     if ch == 2:
-                        import audioop
-                        data = audioop.tomono(data, 2, 0.5, 0.5)
+                        data = son_pcm.tomono(data, 2, 0.5, 0.5)
                     if not link.send({"type": kind, "reponse_a": rid, "n": n,
                                       "taux": taux, "pcm": base64.b64encode(data).decode()}):
                         break
