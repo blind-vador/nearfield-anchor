@@ -27,7 +27,7 @@ import time
 
 from phrases import Etiquettes, dire
 
-NAS_ROOT = "/media/nas/nd1"
+NAS_ROOT = chemins.espace_montage("server")
 STATE_NAS = f"{NAS_ROOT}/server/radio_log/attention.json"   # survit aux redemarrages
 STATE_LOCAL = chemins.base("attention.json")  # etat runtime, hors pi_console (axe 4)
 LOCK_PATH = "/tmp/attention.lock"

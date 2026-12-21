@@ -26,7 +26,7 @@ import reglages
 from phrases import dire, etiquette
 
 STATE_PATH = chemins.base("plantes_calendrier.json")  # carte SD : survit au redemarrage
-SOUND = "/media/nas/nd1/server/radio_scaner/incoming.mp3"
+SOUND = chemins.espace("server", "radio_scaner", "incoming.mp3")
 import sons
 PHOTO_SOUND = sons.chemin("plante_photo", SOUND)  # son propre (2026-10-23, sons.py)
 CALENDRIER_SOUND = sons.chemin("plante_a_recolter", SOUND)  # son propre (2026-10-30) ; etait le shim radio incoming.mp3

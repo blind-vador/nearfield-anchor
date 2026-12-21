@@ -34,7 +34,7 @@ import noise_signatures as ns  # noqa: E402
 import conseils  # noqa: E402
 from phrases import dire, etiquette, nombre  # noqa: E402
 
-NOTES_PATH = "/media/nas/nd1/server/radio_notes.json"  # jamais purge (le journal, lui, l'est a 48 h)
+NOTES_PATH = chemins.espace("server", "radio_notes.json")  # jamais purge (le journal, lui, l'est a 48 h)
 
 INTERFERENCES = [("sifflement", "Sifflement"), ("bourdonnement", "Bourdonnement"),
                  ("autre_station", "Autre station"), ("crachotements", "Crachotements")]
@@ -378,7 +378,7 @@ def validate(path, stamp, cut=False):
     cut (touche C, 2026-10-14) : meme chose, mais la fin a ete coupee trop
     tot -- ce que le bilan fait corriger (ecouter plus longtemps). Sur une
     prise deja notee, C corrige seulement la fin."""
-    if not os.path.ismount("/media/nas/nd1"):
+    if not chemins.espace_disponible("server"):
         return dire("notation.disque_absent_validation")
     previous = next((n for n in load_notes() if n.get("fichier") == os.path.basename(path)), None)
     info = ns.capture_info(path) or {}
@@ -406,7 +406,7 @@ def validate(path, stamp, cut=False):
 
 def rate(key_source, say, out, path, stamp):
     """Dialogue de notation en onglets ; rend la phrase de sortie."""
-    if not os.path.ismount("/media/nas/nd1"):
+    if not chemins.espace_disponible("server"):
         return dire("notation.disque_absent")
     info = ns.capture_info(path) or {}
     previous = next((n for n in load_notes() if n.get("fichier") == os.path.basename(path)), None)

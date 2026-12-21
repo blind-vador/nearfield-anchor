@@ -35,9 +35,10 @@ import uuid
 import gemini
 import plantes
 from phrases import dire
+import chemins
 
-WORK_DIR = "/media/nas/nd1/server/plantes"
-ARCHIVE_DIR = "/media/nas/nd2/storage/plantes"
+WORK_DIR = chemins.espace("server", "plantes")
+ARCHIVE_DIR = chemins.espace("stockage", "plantes")
 UNKNOWN = "a_identifier"
 CURRENT = "description_actuelle.txt"
 STATE = ".suivi.json"            # photos deja traitees, dans chaque dossier

@@ -8,8 +8,9 @@ import os
 
 import veille_donnees as vd
 from phrases import dire
+import chemins
 
-SOUND = "/media/nas/nd1/server/radio_scaner/decoding_numeric.mp3"
+SOUND = chemins.espace("server", "radio_scaner", "decoding_numeric.mp3")
 REPEAT_SEC = 3600          # le meme alias ou le meme texte du meme emetteur : redit apres 1 h
 _memory = vd.Memory("/tmp/messages_numeriques.json")
 

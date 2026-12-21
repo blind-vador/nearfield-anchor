@@ -33,7 +33,7 @@ import time
 from datetime import datetime
 from phrases import Etiquettes, dire, nombre
 
-NAS_PATH = "/media/nas/nd1/server/radio_log/voitures.json"
+NAS_PATH = chemins.espace("server", "radio_log", "voitures.json")
 LOCAL_PATH = chemins.base("voitures.json")
 LOCK_PATH = "/tmp/voitures.lock"
 PASSAGE_GAP_SEC = 10

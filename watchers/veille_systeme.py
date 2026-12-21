@@ -58,7 +58,7 @@ RAPPEL_SEC = 15 * 60            # veille en boucle : alarme redite de temps en t
 ALARME_ECART_SEC = 10 * 60      # une seule alarme electrique par episode
 USB_REGROUPE_SEC = 2.0          # un hub qui revient = une rafale d'evenements, un seul son
 CHALEUR_ECART_SEC = 30 * 60
-DISQUES = [("/", "systeme_veille.carte_sd"), ("/media/nas/nd1", "systeme_veille.nas")]
+DISQUES = [("/", "systeme_veille.carte_sd"), (chemins.espace_montage("server"), "systeme_veille.nas")]
 VEILLES = ["radio-watch", "sncf-watch", "stas-watch", "meteo-watch", "crue-watch", "adsb-watch", "terrain-watch",
            "imprimante-watch", "usb-watch", "nas-watch", "compagnon-watch", "log-ship", "pi-console",
            "voix-preparation", "juges-watch"]

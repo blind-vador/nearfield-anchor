@@ -28,13 +28,14 @@ import keys  # noqa: E402
 import reglages_audio as ra  # noqa: E402
 import voix  # noqa: E402
 from phrases import dire, nombre  # noqa: E402
+import chemins
 
 UP, DOWN, LEFT, RIGHT = "\x1b[A", "\x1b[B", "\x1b[D", "\x1b[C"
 TAB, SHIFT_TAB = "\t", "\x1b[Z"
 BACKSPACE = ("\x7f", "\x08")
 CTRL_Z, ESC, SPACE = "\x1a", "\x1b", " "
 PLAGES_PATH = "/tmp/radio_watch_plages.json"
-LOG_DIR = "/media/nas/nd1/server/radio_log"
+LOG_DIR = chemins.espace("server", "radio_log")
 INDEX_PATH = os.path.join(LOG_DIR, ".empreintes.json")
 PREVIEW_SEC = 20
 # Fenetres du scanner qui ne sont pas des plages balayees (lib/stations.py, veille DMR).

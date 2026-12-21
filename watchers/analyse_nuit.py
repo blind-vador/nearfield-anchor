@@ -5,10 +5,11 @@ demandes restees dans l'ancienne file partagee (radio_log/a_examiner.json).
 2026-11-13 : et les series par frequence des prises a voix claire (lib/series_nuit.py).
 """
 import os
+import chemins
 
 
 def main():
-    if not os.path.ismount("/media/nas/nd1"):
+    if not chemins.espace_disponible("server"):
         print("[examen] disque absent, passe de nuit reportee")
         return
     import examen

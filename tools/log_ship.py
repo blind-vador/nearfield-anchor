@@ -25,8 +25,9 @@ import threading
 import time
 
 from sound_paths import NAS_BASE
+import chemins
 
-NAS_MOUNT_POINT = "/media/nas/nd1"
+NAS_MOUNT_POINT = chemins.espace_montage("server")
 LOG_DIR = f"{NAS_BASE}/logs"
 DECODED_LOG_PATH = f"{LOG_DIR}/decoded_messages.log"
 

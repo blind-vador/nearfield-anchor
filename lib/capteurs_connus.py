@@ -21,7 +21,7 @@ import os
 import time
 
 PATH = chemins.base("capteurs_connus.json")
-ARCHIVE_GLOB = "/media/nas/nd1/server/radio_log/donnees/capteurs_2*.jsonl"
+ARCHIVE_GLOB = chemins.espace("server", "radio_log", "donnees", "capteurs_2*.jsonl")
 _state = {"data": None, "dirty": False}
 
 

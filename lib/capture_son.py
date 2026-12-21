@@ -30,7 +30,7 @@ import subprocess
 import time
 from datetime import datetime
 
-DOSSIER = "/media/nas/nd2/storage/capture"
+DOSSIER = chemins.espace("stockage", "capture")
 ETAT = chemins.base("capture_en_cours.json")
 SOURCE = "boucle_ecoute"          # asound.conf : la boucle, lisible a plusieurs
 REDIRECTION = "/run/user/1000/capture_alsa.conf"

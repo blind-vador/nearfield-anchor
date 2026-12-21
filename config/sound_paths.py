@@ -10,7 +10,9 @@
 # -- import direct ("from sound_paths import RADIO_SCANER_DIR") sans
 # changer la structure d'imports plate existante.
 
-NAS_BASE = "/media/nas/nd1/server"
+import chemins
+
+NAS_BASE = chemins.espace("server")   # racine du partage "server" (2026-12-21 : plus de chemin en dur)
 
 RADIO_SCANER_DIR = f"{NAS_BASE}/radio_scaner"        # radio_watch.py, airband_bridge.py
 METEO_SCANER_DIR = f"{NAS_BASE}/meteo_scaner"        # meteo_watch.py, crue_watch.py (partage)

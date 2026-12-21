@@ -38,7 +38,7 @@ from phrases import Etiquettes
 
 REGISTRY = "/tmp/audio_arbitre.json"
 REGISTRY_LOCK = "/tmp/audio_arbitre.lock"
-SETTINGS = "/media/nas/nd1/server/nearfield-anchor-settings/priorites.json"
+SETTINGS = chemins.espace("server", "nearfield-anchor-settings", "priorites.json")
 SETTINGS_CACHE = chemins.base("reglages_cache/priorites.json")
 
 # Delai maximum d'attente : au-dela on joue quand meme (2026-08-31 : un

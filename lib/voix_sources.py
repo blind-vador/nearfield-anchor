@@ -47,7 +47,7 @@ ALEATOIRE_TOUT = "aleatoire_tout"     # toutes les voix (2026-10-22)
 ALEATOIRE_DISTANT = "aleatoire_distant"  # voix calculees ailleurs : Microsoft, Mac, Google
 MODES_MELANGES = (ALEATOIRE_TOUT, ALEATOIRE_DISTANT)
 JOURNAL_MS = chemins.base("journal_voix_microsoft.jsonl")
-JOURNAL_MS_NAS = "/media/nas/nd1/server/logs/journal_voix_microsoft.jsonl"
+JOURNAL_MS_NAS = chemins.espace("server", "logs", "journal_voix_microsoft.jsonl")
 REPARATION = "/tmp/microsoft_reparation.json"
 REPARATION_ECART_SEC = 1800
 ESPEAK = "espeak"
@@ -154,7 +154,7 @@ def journal_microsoft(evenement, **details):
                             service=os.path.basename(sys.argv[0] or "?"), **details), ensure_ascii=False)
     print(f"[voix] microsoft : {ligne}", flush=True)
     for chemin in (JOURNAL_MS, JOURNAL_MS_NAS):
-        if chemin == JOURNAL_MS_NAS and not os.path.ismount("/media/nas/nd1"):
+        if chemin == JOURNAL_MS_NAS and not chemins.espace_disponible("server"):
             continue
         try:
             with open(chemin, "a", encoding="utf-8") as f:

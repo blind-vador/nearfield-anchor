@@ -758,7 +758,7 @@ def _journal_du_renvoi(wav, fiche):
     try:
         from sound_paths import RADIO_LOG_DIR
     except Exception:
-        RADIO_LOG_DIR = "/media/nas/nd1/server/radio_log"
+        RADIO_LOG_DIR = chemins.espace("server", "radio_log")
     if not os.path.isdir(RADIO_LOG_DIR):
         return None
     for dossier, _sous, fichiers in os.walk(RADIO_LOG_DIR):

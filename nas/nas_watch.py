@@ -5,6 +5,7 @@ import sys
 import time
 
 import audio_lock
+import chemins
 from speak import speak_cloud
 
 # Surveille en continu les deux disques du NAS (nd1/nd2) pendant que le
@@ -26,12 +27,9 @@ CHECK_INTERVAL_SEC = 30
 CHECK_TIMEOUT_SEC = 5
 WARNING_REMINDER_EVERY = 10  # ~5 min a 30s d'intervalle, pas a chaque cycle
 
-DISKS = [
-    {"mount_point": "/media/nas/nd1", "uuid": "e5f38c63-862e-417b-9951-07dc0a1319b8",
-     "label": "disque de sauvegarde"},
-    {"mount_point": "/media/nas/nd2", "uuid": "e47991c3-4105-4971-aeb7-8051b3287cbd",
-     "label": "disque principal de stockage"},
-]
+# Disques a surveiller : defauts du Pi (deux disques), surchargeables par disques_nas.json
+# (voir config/chemins.py) pour monter d'autres disques sans toucher au code.
+DISKS = chemins.disques_nas()
 
 RAPPEL_SEC = 15 * 60
 

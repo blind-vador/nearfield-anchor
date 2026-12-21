@@ -45,14 +45,14 @@ import time
 REGISTRY_PATH = chemins.base("dmr_frequences.json")
 STEP_HZ = 6250
 HALF_LIFE_DAYS = 7
-ARS_DIR = "/media/nas/nd1/server/radio_log/donnees"   # meme dossier que veille_donnees.archive
+ARS_DIR = chemins.espace("server", "radio_log", "donnees")   # meme dossier que veille_donnees.archive
 ARS_FRESH_SEC = 1800
 ARS_STANDARD_SERVER = "16448250"   # identifiant du serveur ARS Motorola par defaut (IP 13.250.250.250)
 SUMMARY_STATE = chemins.base("dmr_resume.json")
 SUMMARY_AT = (23, 50)
 import sons
 from phrases import Etiquettes
-SUMMARY_SOUND = sons.chemin("dmr_vocal", "/media/nas/nd1/server/radio_scaner/decoding_numeric.mp3")  # son propre (2026-10-23, sons.py)
+SUMMARY_SOUND = sons.chemin("dmr_vocal", chemins.espace("server", "radio_scaner", "decoding_numeric.mp3"))  # son propre (2026-10-23, sons.py)
 
 CC_RE = re.compile(r"Color Code=(\d{1,2})")
 SLOT_RE = re.compile(r"\[SLOT([12])\]")

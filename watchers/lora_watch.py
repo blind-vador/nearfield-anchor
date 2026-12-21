@@ -29,6 +29,7 @@ import numpy as np
 
 import veille_donnees as vd
 from lecture_flux import arreter, lire
+import chemins
 
 PROFILES = [
     {"nom": "meshtastic", "freq": 869_525_000, "largeur": 250_000, "sf": 11, "apres_s": 2.5},
@@ -38,7 +39,7 @@ RATE = 1_000_000
 MIN_PAPR = 25.0               # pic / moyenne du spectre dechirpe (bruit pur : 10 a 17)
 MIN_RUN = 4                   # symboles alignes d'affilee (preambule : 7 ou 8)
 BEFORE_S = 1.0                # garde avant la detection (debut du preambule)
-STORE_DIR = "/media/nas/nd2/storage/radio/lora"
+STORE_DIR = chemins.espace("stockage", "radio", "lora")
 
 _next = 0
 

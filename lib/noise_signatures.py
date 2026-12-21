@@ -24,7 +24,7 @@ import os
 import tempfile
 import time
 
-NAS_ROOT = "/media/nas/nd1"
+NAS_ROOT = chemins.espace_montage("server")
 SIGNATURES_NAS = f"{NAS_ROOT}/server/radio_log/parasites_connus.json"
 SIGNATURES_LOCAL = chemins.base("parasites_connus.json")  # etat runtime, hors pi_console (axe 4)
 BACKGROUND_NAS = f"{NAS_ROOT}/server/radio_log/bruit_de_fond.json"

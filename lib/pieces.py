@@ -20,7 +20,7 @@ import urllib.request
 import printables
 import reglages
 
-STORE = "/media/nas/nd1/server/nearfield-anchor-pieces"
+STORE = chemins.espace("server", "nearfield-anchor-pieces")
 PRETS = os.path.join(STORE, "prets")
 CACHE_SD = chemins.base("pieces_cache")
 SESSION = "/tmp/pieces_session.json"

@@ -14,6 +14,7 @@ import reglages
 import sante_sources
 import sons
 from phrases import Etiquettes, dire
+import chemins
 
 # Miroir public (sans cle) des donnees officielles de vigilance
 # Meteo-France, sur Opendatasoft. L'API officielle exige desormais un
@@ -44,7 +45,7 @@ COLOR_NAMES = Etiquettes("vigilance.couleur", {1: "vert", 2: "jaune", 3: "orange
 # heads-up jaune local, retour au calme) -- distinct des sons vigilence_N,
 # qui restent reserves aux niveaux d'alarme reels (orange/rouge). Fourni
 # par l'utilisateur sur le NAS.
-SIMPLE_MESSAGE_SOUND = "/media/nas/nd1/server/meteo_scaner/simple_message.mp3"
+SIMPLE_MESSAGE_SOUND = chemins.espace("server", "meteo_scaner", "simple_message.mp3")
 
 # Sons dedies aux heads-up d'arrivee (pluie/neige qui demarre). Repli sur
 # simple_message tant que les fichiers dedies ne sont pas fournis (carte/NAS)

@@ -25,7 +25,7 @@ import sys
 
 from phrases import Etiquettes
 
-SETTINGS_DIR = "/media/nas/nd1/server/nearfield-anchor-settings"
+SETTINGS_DIR = chemins.espace("server", "nearfield-anchor-settings")
 KEYS_DIR = os.path.join(SETTINGS_DIR, "cles")
 CACHE_DIR = chemins.base("reglages_cache")
 CREDENTIALS_DIR = chemins.base("pi_console")

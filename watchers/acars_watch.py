@@ -104,8 +104,9 @@ def _extract_q_fields(label, txt):
     return result or None
 
 
-SOUND_EFFECTS_DIR = "/media/nas/nd1/server/radio_scaner"
+SOUND_EFFECTS_DIR = chemins.espace("server", "radio_scaner")
 import sons
+import chemins
 ACARS_SOUND = sons.chemin("message_avion", f"{SOUND_EFFECTS_DIR}/decoding_numeric.mp3")  # son propre (2026-10-23, sons.py)
 
 

@@ -20,7 +20,7 @@ import time
 
 import chemins
 
-NOTES = "/media/nas/nd1/server/radio_notes.json"
+NOTES = chemins.espace("server", "radio_notes.json")
 TEXTES = chemins.base("whisper_textes.json")
 VOIX_MIN = 50                 # comme console/notation.avis_juge
 LISIBLE_MIN = 3

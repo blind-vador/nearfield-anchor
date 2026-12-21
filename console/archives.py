@@ -29,6 +29,7 @@ from phrases import dire, nombre  # noqa: E402
 import espeak_out  # noqa: E402  (chemin ajoute par journal)
 import conseils  # noqa: E402
 import voix  # noqa: E402
+import chemins
 
 AUDIO_EXT = journaux.EXT_GARDEES
 RE_HEURE = re.compile(r"^(\d{2})h(\d{2})m(\d{2})s(?:[ .])")
@@ -65,7 +66,7 @@ def _read_text(path):
 
 def run(key_source, say, out, category="radio"):
     name = journaux.NAMES[category]
-    if not os.path.ismount("/media/nas/nd2"):
+    if not chemins.espace_disponible("stockage"):
         return dire("archives.disque_absent")
     journaux.ranger_archives()
     days = scan_archives(category)

@@ -19,8 +19,9 @@ import sys
 import threading
 from datetime import datetime
 from phrases import dire, nombre
+import chemins
 
-LOG_DIRS = ["/media/nas/nd1/server/logs", os.path.expanduser("~")]
+LOG_DIRS = [chemins.espace("server", "logs"), os.path.expanduser("~")]
 APT_ENV = dict(os.environ, DEBIAN_FRONTEND="noninteractive", LC_ALL="C")
 APT_OPTS = ["-y", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold"]
 # Paquets dont la mise a jour ne prend effet qu'au redemarrage.
@@ -41,7 +42,7 @@ def busy():
 
 def _log_path():
     for folder in LOG_DIRS:
-        if os.path.isdir(folder) and (folder != LOG_DIRS[0] or os.path.ismount("/media/nas/nd1")):
+        if os.path.isdir(folder) and (folder != LOG_DIRS[0] or chemins.espace_disponible("server")):
             return os.path.join(folder, f"mise_a_jour_{datetime.now():%Y-%m-%d_%Hh%M}.log")
     return "/tmp/mise_a_jour.log"
 

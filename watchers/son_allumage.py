@@ -16,6 +16,7 @@ import sys
 import time
 
 import sons
+import chemins
 
 CARTE_ATTENTE_SEC = 30
 VOIX_ATTENTE_SEC = 180
@@ -59,7 +60,7 @@ def _annoncer_coupure(ligne):
         texte = dire("allumage.coupure")
     print(f"[son_allumage] {texte} ({ligne[:120]})", flush=True)
     fin = time.time() + VOIX_ATTENTE_SEC  # la voix de secours peut vivre sur le NAS
-    while not os.path.ismount("/media/nas/nd1") and time.time() < fin:
+    while not chemins.espace_disponible("server") and time.time() < fin:
         time.sleep(5)
     import speak
     speak.speak(texte, source="systeme")

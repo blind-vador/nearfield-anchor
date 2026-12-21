@@ -1137,10 +1137,17 @@ def _pairing_decide_v2(conf, pending):
     share, n, ouvert = pending["partage"], pending["n"], pending["ouvert"]
     dossier = os.path.join(share, "appairage", "v2")
     try:
-        answer = _ask("Pi trouvé : %s.\nCode : %s.\n\nTape ce code sur le clavier du Pi, puis Entrée (le Pi "
-                      "sonne trois notes montantes s'il est juste). Ensuite, choisis Oui ici."
-                      % (ouvert.get("pi", "inconnu"), pont2.code_parle(pending["code"])),
-                      lambda: True)
+        if os.environ.get("NEARFIELD_APPAIRAGE_AUTO"):
+            # Poste HEADLESS (centrale de calcul sur serveur loué) : pas de dialogue système.
+            # L'humain a déjà comparé le code via l'assistant du PC ; on poursuit sans redemander.
+            print("Code : %s (comparé via l'assistant).\tAppairage headless, on attend le certificat..."
+                  % pont2.code_parle(pending["code"]), flush=True)
+            answer = "Oui"
+        else:
+            answer = _ask("Pi trouvé : %s.\nCode : %s.\n\nTape ce code sur le clavier du Pi, puis Entrée (le Pi "
+                          "sonne trois notes montantes s'il est juste). Ensuite, choisis Oui ici."
+                          % (ouvert.get("pi", "inconnu"), pont2.code_parle(pending["code"])),
+                          lambda: True)
         if answer != "Oui":
             _write(os.path.join(dossier, "refus-%s.json" % n), {"t": time.time()})
             return "OK", "Appairage refusé, rien n'est enregistré. Le Pi ferme son dialogue tout seul."

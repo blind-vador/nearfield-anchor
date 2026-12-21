@@ -21,8 +21,9 @@ from datetime import datetime, timedelta
 from phrases import dire, nombre
 from sound_paths import METEO_SCANER_DIR
 
-DONNEES_DIR = "/media/nas/nd1/server/radio_log/donnees"
+DONNEES_DIR = chemins.espace("server", "radio_log", "donnees")
 import sons
+import chemins
 # Son propre du resume horaire (2026-11-14, demande utilisateur : il partageait le
 # jingle du flash info). Lu a chaque resume : un fichier pose plus tard sur le NAS
 # (server/jingles/resume_donnees.mp3) sert sans redemarrer ; en attendant, le

@@ -37,8 +37,9 @@ La veille terrain (sites militants, Mastodon, Telegram) va dans "donnees"
 import datetime
 import os
 import re
+import chemins
 
-KEEP_DIR = "/media/nas/nd2/storage/radio"
+KEEP_DIR = chemins.espace("stockage", "radio")
 JOURS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
 MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août",
         "septembre", "octobre", "novembre", "décembre"]

@@ -19,7 +19,7 @@ import os
 import re
 import time
 
-DATA_DIR = "/media/nas/nd1/server/radio_log/donnees"
+DATA_DIR = chemins.espace("server", "radio_log", "donnees")
 STATS_PATH = chemins.base("stats_locales/capteurs.json")
 RAW_KEEP_HOURS = 48
 CHECK_EVERY_SEC = 6 * 3600

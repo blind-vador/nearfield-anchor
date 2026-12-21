@@ -69,7 +69,7 @@ import propositions  # noqa: E402
 import conseils  # noqa: E402
 import voix  # noqa: E402
 
-LOG_DIR = "/media/nas/nd1/server/radio_log"
+LOG_DIR = chemins.espace("server", "radio_log")
 UPDATE_FLAG = "/tmp/journal_maj"  # touche par radio_log a chaque captation enregistree
 LOCK_WAIT_SEC = 10
 RATE = 48000
@@ -460,7 +460,7 @@ def marquer_lu(category):
     ses notifications se taisent ; rien n'est supprime ni note."""
     import journal_vus
     name = journaux.NAMES[category]
-    if not os.path.ismount("/media/nas/nd1"):
+    if not chemins.espace_disponible("server"):
         return dire("journal.disque_absent", nom=name)
     nouveaux = [path for recs in scan_recordings(category).values() for _, path, text in recs
                 if path and text is None and journal_vus.is_new(path)]
@@ -472,7 +472,7 @@ def marquer_lu(category):
 
 
 def notifications():
-    if not os.path.ismount("/media/nas/nd1"):
+    if not chemins.espace_disponible("server"):
         return dire("notifications.disque_absent")
     counts = unheard_counts()
     if not counts:
@@ -514,7 +514,7 @@ def _envoyer_decodeur(path, key_source):
 
 def run(key_source, say, out, category="radio"):
     name = journaux.NAMES[category]
-    if not os.path.ismount("/media/nas/nd1"):
+    if not chemins.espace_disponible("server"):
         return dire("journal.disque_absent", nom=name)
     days = scan_recordings(category)
     if not days:

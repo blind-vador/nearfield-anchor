@@ -11,9 +11,10 @@ import os
 import re
 import sys
 from phrases import dire, nombre
+import chemins
 
 
-DATA_DIR = "/media/nas/nd1/server/radio_log/donnees"
+DATA_DIR = chemins.espace("server", "radio_log", "donnees")
 PASSAGE_GAP_SEC = 10
 
 

@@ -155,14 +155,14 @@ def main(path, sat):
                 break
         if image is None or lines < MIN_LINES:
             vd.announce(f"Passage {sat} : signal trop faible, aucune image décodable cette fois.",
-                        "/media/nas/nd1/server/radio_scaner/decoding_numeric.mp3", "meteor", "meteor_traitement")
+                        chemins.espace("server", "radio_scaner", "decoding_numeric.mp3"), "meteor", "meteor_traitement")
             return
         final = path.rsplit(".", 1)[0] + ".png"
         os.replace(image, final)
         text = describe(final, sat)
         vd.archive("meteor", {"satellite": sat, "image": final, "lignes": lines, "description": text})
         vd.announce(f"Image du satellite météo {sat} reçue. {text}",
-                    "/media/nas/nd1/server/radio_scaner/decoding_numeric.mp3", "meteor", "meteor_traitement")
+                    chemins.espace("server", "radio_scaner", "decoding_numeric.mp3"), "meteor", "meteor_traitement")
     finally:
         for name in os.listdir(work):
             os.remove(os.path.join(work, name))

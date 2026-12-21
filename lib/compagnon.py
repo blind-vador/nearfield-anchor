@@ -40,7 +40,10 @@ import uuid
 import pont_protocole as proto
 from phrases import dire, dire_ou, nombre
 
-BRIDGE_DIR = "/media/nas/nd1/server/nearfield-anchor-bridge"
+# Aire de travail partagée (travaux, appairage, tickets) : le disque « server » du NAS sur le Pi.
+# Sur une centrale de calcul louée (pas de NAS), la variable NFA_BRIDGE_DIR la pointe vers un
+# dossier local partagé entre l'ordonnateur et ses postes (même convention que chemins.py).
+BRIDGE_DIR = os.environ.get("NFA_BRIDGE_DIR") or chemins.espace("server", "nearfield-anchor-bridge")
 LOCAL_DIR = chemins.base("compagnon")
 KEY_PATH = os.path.join(LOCAL_DIR, "cle.pem")
 TRUST_DIR = os.path.join(LOCAL_DIR, "confiance")

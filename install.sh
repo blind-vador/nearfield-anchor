@@ -316,11 +316,17 @@ install -m 755 "$REPO_DIR"/tools/wifi-repare /usr/local/sbin/wifi-repare   # puc
 install -m 755 "$REPO_DIR"/tools/disque-sante /usr/local/sbin/disque-sante  # lecture SMART (lib/sante_disques.py)
 chown -R "$RUN_USER:$RUN_USER" "$RADIONO_TARGET_DIR"
 
+# Chemins NAS depuis config/chemins.py (espaces nommes) : rien n'est cable en dur ici. Sans
+# espaces.json sur le Pi, ce sont exactement les emplacements historiques (/media/nas/nd1...).
+NAS_PYQ="sudo -u $RUN_USER env PYTHONPATH=$PP_DEPOT python3 -c"
+NAS_SERVER_DIR="$($NAS_PYQ 'import chemins; print(chemins.espace("server"))' 2>/dev/null || echo /media/nas/nd1/server)"
+NAS_SERVER_MONTAGE="$($NAS_PYQ 'import chemins; print(chemins.espace_montage("server"))' 2>/dev/null || echo /media/nas/nd1)"
+NAS_STOCKAGE_MONTAGE="$($NAS_PYQ 'import chemins; print(chemins.espace_montage("stockage"))' 2>/dev/null || echo /media/nas/nd2)"
 # Sons de notification (jingles, bips, boucles de l'imprimante...) : branche
 # "assets" du depot, deposee dans le dossier "server" du NAS
 # (config/sound_paths.py). Rien d'existant n'est ecrase (tar -k). Les sons
 # Epidemic Sound sont sous licence : depot prive uniquement.
-SONS_DIR="${SONS_DIR:-/media/nas/nd1/server}"
+SONS_DIR="${SONS_DIR:-$NAS_SERVER_DIR}"
 # git en tant que $RUN_USER : le depot lui appartient (git refuse sinon en root).
 GIT_U="sudo -u $RUN_USER git -C $REPO_DIR"
 $GIT_U fetch -q origin assets:refs/remotes/origin/assets 2>/dev/null || true
@@ -351,7 +357,7 @@ modprobe -r dvb_usb_rtl28xxu 2>/dev/null || true
 # utilisent XDG_RUNTIME_DIR=/run/user/<uid>.
 loginctl enable-linger "$RUN_USER"
 # Points de montage de nas_watch.py (pas d'entree fstab, volontairement).
-mkdir -p /media/nas/nd1 /media/nas/nd2
+mkdir -p "$NAS_SERVER_MONTAGE" "$NAS_STOCKAGE_MONTAGE"
 # sudo sans mot de passe limite a ce dont les services ont besoin :
 # nas_watch.py (mount/umount), usb_watch.py (usb-repare) et la console
 # (redemarrer/eteindre, mise a jour).
@@ -380,6 +386,7 @@ cp /etc/samba/smb.conf /etc/samba/smb.conf.avant-install 2>/dev/null || true
 # smb.conf est versionne avec des marqueurs (@RUN_USER@, @HOSTNAME@) : on rend
 # pour cette machine, pas de compte ni de nom d hote personnel dans le depot.
 sed -e "s#@RUN_USER@#$RUN_USER#g" -e "s#@HOSTNAME@#$(hostname -s)#g" \
+    -e "s#@SERVER_PATH@#$NAS_SERVER_MONTAGE#g" -e "s#@STOCKAGE_PATH@#$NAS_STOCKAGE_MONTAGE#g" \
     "$REPO_DIR/nas/smb.conf" > /etc/samba/smb.conf
 testparm -s >/dev/null
 systemctl enable smbd
@@ -557,8 +564,10 @@ Points a verifier manuellement :
   SNCF_TOKEN, OPENSKY_CLIENT_ID/SECRET et OCTOPRINT_API_KEY -- s'il vient
   d'etre cree a partir du modele vide, edite-le avec tes identifiants puis :
   systemctl restart sncf-watch adsb-watch pi-console
-- config/sound_paths.py suppose un NAS monte sur /media/nas/nd1/server --
-  adapte NAS_BASE si ton organisation differe.
+- Chemins NAS : via les espaces nommes (config/chemins.py). Par defaut
+  /media/nas/nd1 (server) et nd2 (stockage) ; pour une autre organisation,
+  cree espaces.json (et disques_nas.json pour d'autres disques surveilles)
+  plutot que d'editer le code.
 - Partages Samba "server" et "stockage" : si ce Pi est neuf, cree le
   mot de passe de partage : sudo smbpasswd -a $RUN_USER
   (SMB3 chiffre obligatoire : un tres vieil appareil peut ne plus s'y connecter)

@@ -25,7 +25,7 @@ import re
 import threading
 import time
 
-STORE_PATH = "/media/nas/nd1/server/radio_log/relais.json"
+STORE_PATH = chemins.espace("server", "radio_log", "relais.json")
 LOCAL_PATH = chemins.base("relais.json")
 LOINTAINS_PATH = chemins.base("relais_lointains.json")
 AUDIBILITE_PATH = chemins.base("relais_audibilite.json")

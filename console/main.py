@@ -48,6 +48,7 @@ import veilles  # noqa: E402
 import vision  # noqa: E402
 import voix  # noqa: E402
 from phrases import dire, nombre  # noqa: E402
+import chemins
 
 ESCAPE_TIMEOUT_SEC = 0.05
 KEYTEST_EXIT_ESCAPES = 3
@@ -158,7 +159,7 @@ def _retour():
     sound_player, qui decode le MP3 (2026-11-14 : voix.Clip le passait a aplay,
     qui ne lit que du WAV -- des gresillements a la place du son)."""
     try:
-        if os.path.ismount("/media/nas/nd1") and journal.unheard_counts():
+        if chemins.espace_disponible("server") and journal.unheard_counts():
             import sons
             import sound_player
             chemin = sons.chemin("non_lus")

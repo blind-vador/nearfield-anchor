@@ -17,8 +17,9 @@ import glob
 import json
 import os
 import time
+import chemins
 
-DATA_DIR = "/media/nas/nd1/server/radio_log/donnees"
+DATA_DIR = chemins.espace("server", "radio_log", "donnees")
 WINDOW_SEC = 24 * 3600
 MIN_SPAN_SEC = 6 * 3600
 INDOOR_RATIO = 0.6

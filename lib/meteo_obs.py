@@ -30,9 +30,9 @@ import meteo_locale
 import reglages
 from phrases import Champs, Etiquettes, dire
 
-OBS_PATH = "/media/nas/nd1/server/meteo_observations.json"
+OBS_PATH = chemins.espace("server", "meteo_observations.json")
 OBS_LOCAL = chemins.base("meteo_observations.json")
-SIGNS_LOG = "/media/nas/nd1/server/meteo_signes.jsonl"
+SIGNS_LOG = chemins.espace("server", "meteo_signes.jsonl")
 RECENT_PATH = "/tmp/observation_meteo.json"
 RECENT_MAX_AGE_SEC = 45 * 60
 SIGN_FOLLOW_SEC = 2 * 3600

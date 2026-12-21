@@ -22,12 +22,13 @@ import time
 
 import capteurs_catalogue as cat
 import reglages
+import chemins
 
 REQUEST_PATH = "/tmp/capteurs_appairage.json"
 EVENTS_PATH = "/tmp/capteurs_appairage.jsonl"
 PAIRING_SEC = 300
 KNOWN_DAYS = 30                 # capteurs entendus ces 30 derniers jours : ceux des voisins
-ARCHIVE_GLOB = "/media/nas/nd1/server/radio_log/donnees/capteurs_2*.jsonl"
+ARCHIVE_GLOB = chemins.espace("server", "radio_log", "donnees", "capteurs_2*.jsonl")
 
 
 def key(event):

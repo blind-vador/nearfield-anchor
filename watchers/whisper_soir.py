@@ -12,9 +12,10 @@ import json
 import os
 import shutil
 import time
+import chemins
 
-NOTES = "/media/nas/nd1/server/radio_notes.json"
-JOURNAL = "/media/nas/nd1/server/radio_log"
+NOTES = chemins.espace("server", "radio_notes.json")
+JOURNAL = chemins.espace("server", "radio_log")
 MAX_SOIR = 8
 MIN_OCTETS = 8000
 
@@ -56,7 +57,7 @@ def _choisir():
 
 
 def main():
-    if not os.path.ismount("/media/nas/nd1"):
+    if not chemins.espace_disponible("server"):
         print("[whisper] disque absent, soir reporte")
         return
     choix = _choisir()

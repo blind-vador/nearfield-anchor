@@ -13,8 +13,9 @@ import time
 
 import veille_donnees as vd
 from phrases import Etiquettes, dire
+import chemins
 
-SOUND = "/media/nas/nd1/server/radio_scaner/decoding_numeric.mp3"
+SOUND = chemins.espace("server", "radio_scaner", "decoding_numeric.mp3")
 VENTS_PATH = "/tmp/vents_altitude.json"
 VENTS_KEEP_SEC = 3 * 3600
 REPEAT_SEC = 300           # un compte rendu par avion toutes les 5 min au plus (il en envoie a la chaine)

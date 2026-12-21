@@ -144,7 +144,7 @@ WATCHERS = Etiquettes("veille", {
     "terrain-watch": "terrain", "juges-watch": "analyse des captures", "systeme-watch": "système",
     "compagnon-watch": "machines compagnes", "voix-preparation": "préparation des voix",
 }, "nom d'une veille (service du Pi)")
-NAS_MOUNTS = ["/media/nas/nd1", "/media/nas/nd2"]
+NAS_MOUNTS = [chemins.espace_montage("server"), chemins.espace_montage("stockage")]
 
 
 def _cpu_percent(interval=0.5):
