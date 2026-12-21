@@ -1,4 +1,5 @@
 import recepteurs  # cle radio de chaque role (2026-12-12)
+import chemins
 import json
 import socket
 import subprocess
@@ -106,7 +107,6 @@ def _extract_q_fields(label, txt):
 
 SOUND_EFFECTS_DIR = chemins.espace("server", "radio_scaner")
 import sons
-import chemins
 ACARS_SOUND = sons.chemin("message_avion", f"{SOUND_EFFECTS_DIR}/decoding_numeric.mp3")  # son propre (2026-10-23, sons.py)
 
 

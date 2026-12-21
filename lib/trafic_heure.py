@@ -11,6 +11,7 @@ decodeur nouveau entre dans le resume des qu'il archive. Les textes deja
 dits ailleurs (bulletin meteo, veille terrain, reformulations) restent
 dehors, pour ne pas raconter deux fois la meme chose.
 """
+import chemins
 import collections
 import glob
 import json
@@ -23,7 +24,6 @@ from sound_paths import METEO_SCANER_DIR
 
 DONNEES_DIR = chemins.espace("server", "radio_log", "donnees")
 import sons
-import chemins
 # Son propre du resume horaire (2026-11-14, demande utilisateur : il partageait le
 # jingle du flash info). Lu a chaque resume : un fichier pose plus tard sur le NAS
 # (server/jingles/resume_donnees.mp3) sert sans redemarrer ; en attendant, le
