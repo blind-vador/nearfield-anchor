@@ -153,18 +153,69 @@ def _reveiller(port):
     return True
 
 
+FSCK_TIMEOUT_SEC = 1200  # e2fsck -p : borne haute (gros disque possible), non bloquant
+
+
+def _try_mount(disk):
+    """Monte le disque par UUID avec errors=remount-ro : en cas d'erreur
+    d'E/S, ext4 bascule en lecture seule (protecteur) au lieu de continuer a
+    ecrire sur un support defaillant. Rend (True, None) si monte ET lisible,
+    sinon (False, message)."""
+    result = subprocess.run(
+        ["sudo", "-n", "/usr/bin/mount", "-o", "errors=remount-ro",
+         f"UUID={disk['uuid']}", disk["mount_point"]],
+        capture_output=True, timeout=15,
+    )
+    if result.returncode != 0:
+        return False, result.stderr.decode(errors="replace").strip()
+    if not _mount_is_healthy(disk["mount_point"]):
+        return False, "monte mais lecture impossible"
+    return True, None
+
+
+def _fsck(disk):
+    """Verification/reparation SANS interaction (e2fsck -p), a n'appeler que le
+    disque DEMONTE (e2fsck refuse de lui-meme un FS monte). -p ne corrige que
+    ce qui est sur ; tout ce qui exigerait une decision humaine sort en code
+    >= 4 sans rien casser -> on ne monte alors pas un FS douteux et on previent
+    a la voix. Codes : 0 rien, 1/2 corrige (ok pour un disque de donnees),
+    >= 4 erreurs non corrigees."""
+    dev = f"/dev/disk/by-uuid/{disk['uuid']}"
+    try:
+        result = subprocess.run(
+            ["sudo", "-n", "/usr/sbin/e2fsck", "-p", dev],
+            capture_output=True, timeout=FSCK_TIMEOUT_SEC,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, f"e2fsck interrompu : {exc!r}"
+    if result.returncode >= 4:
+        detail = result.stdout.decode(errors="replace").strip().replace("\n", " ")
+        return False, f"e2fsck code {result.returncode} : {detail}"
+    return True, result.returncode
+
+
 def _remount(disk):
     subprocess.run(
         ["sudo", "-n", "/usr/bin/umount", "-l", disk["mount_point"]],
         capture_output=True, timeout=15,
     )
-    result = subprocess.run(
-        ["sudo", "-n", "/usr/bin/mount", f"UUID={disk['uuid']}", disk["mount_point"]],
-        capture_output=True, timeout=15,
-    )
-    if result.returncode != 0:
-        return False, result.stderr.decode(errors="replace").strip()
-    return _mount_is_healthy(disk["mount_point"]), None
+    ok, err = _try_mount(disk)
+    if ok:
+        return True, None
+    # Montage echoue alors que le disque est present : souvent un FS laisse
+    # sale par un arrachage USB en pleine ecriture. Reparation automatique
+    # (preen), puis une seule nouvelle tentative de montage -- sinon on
+    # risquerait une boucle de montages sur un FS qui exige un fsck.
+    if _disk_present(disk["uuid"]):
+        print(f"[nas_watch] {disk['mount_point']} : montage KO ({err}) -- e2fsck -p")
+        fsck_ok, fsck_info = _fsck(disk)
+        if not fsck_ok:
+            return False, f"{err} ; {fsck_info}"
+        print(f"[nas_watch] {disk['mount_point']} : e2fsck ok (code {fsck_info}), nouvelle tentative")
+        ok, err = _try_mount(disk)
+        if ok:
+            return True, None
+    return False, err
 
 
 def _startup_announcement():
